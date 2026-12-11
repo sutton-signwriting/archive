@@ -36,7 +36,7 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         pass
 
 
-class OfflineBuildTests(unittest.TestCase):
+class OfflineBuildFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -88,6 +88,8 @@ class OfflineBuildTests(unittest.TestCase):
     def destinations(self, page: str, tag: str = "a", attribute: str = "href") -> list[str | None]:
         return [attrs.get(attribute) for name, attrs in PageTags(self.output / page).tags if name == tag]
 
+
+class OfflineBuildTests(OfflineBuildFixture):
     def test_downloads_direct_files_and_links_to_relative_paths(self) -> None:
         (self.fixtures / "SignWriting Basics.PDF").write_bytes(b"%PDF-fixture")
         (self.fixtures / "lessons.zip").write_bytes(b"PK-fixture")
@@ -155,7 +157,7 @@ class OfflineBuildTests(unittest.TestCase):
 
         result = self.build("--cache-dir", "saved-assets")
         self.assertIn("404", result.stderr)
-        self.assertIn(self.origin + "/lessons.zip", self.destinations("index.html"))
+        self.assertNotIn(self.origin + "/lessons.zip", self.destinations("index.html"))
         self.assertFalse((self.output / "files/library/index/lessons.zip").exists())
         self.assertTrue((self.root / "saved-assets").is_dir())
         (self.fixtures / "book.pdf").unlink()
@@ -222,10 +224,10 @@ class OfflineBuildTests(unittest.TestCase):
         executable.unlink()
         result = self.build("--include-youtube", "--out", str(self.output))
         self.assertIn("yt-dlp was not found on PATH", result.stderr)
-        self.assertIn(watch, self.destinations("index.html"))
-        self.assertEqual(self.destinations("index.html", "iframe", "src"), [embed])
+        self.assertNotIn(watch, self.destinations("index.html"))
+        self.assertEqual(self.destinations("index.html", "iframe", "src"), [])
 
-    def test_missing_youtube_downloader_warns_and_leaves_remote_destination(self) -> None:
+    def test_missing_youtube_downloader_warns_and_removes_remote_destination(self) -> None:
         watch = "https://www.youtube.com/watch?v=rU-aJQw01C4"
         self.page("index", f"[Watch]({watch})")
         skipped = self.build()
@@ -235,4 +237,4 @@ class OfflineBuildTests(unittest.TestCase):
 
         self.assertIn("yt-dlp", result.stderr)
         self.assertIn("PATH", result.stderr)
-        self.assertIn(watch, self.destinations("index.html"))
+        self.assertNotIn(watch, self.destinations("index.html"))

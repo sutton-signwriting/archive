@@ -10,11 +10,15 @@ import re
 from shutil import copyfile, which
 import subprocess
 from tempfile import TemporaryDirectory
+from typing import Literal
 from urllib.parse import SplitResult, parse_qs, unquote, urldefrag, urlsplit
 from urllib.request import urlopen
 
 from . import check_reference_output
 from .urls import normalize_href
+
+
+type DownloadStatus = Literal["downloaded", "cached", "failed", "skipped_external"]
 
 
 DIRECT_EXTENSIONS = {
@@ -105,12 +109,10 @@ def _download_video(command: str, asset: Asset, staging: Path, timeout: float) -
 
 def _cache_entry(
     asset: Asset, cache_entry: Path, command: str | None, options: OfflineOptions,
-) -> Path | None:
-    if asset.video and command is None:
-        return None
+) -> tuple[Path, DownloadStatus]:
     cached = next((path for path in cache_entry.glob("asset.*") if path.is_file()), None)
     if cached is not None:
-        return cached
+        return cached, "cached"
 
     cache_dir = cache_entry.parent
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +132,7 @@ def _cache_entry(
             # Another build can publish the same URL while this one downloads it.
             if error.errno not in {EEXIST, ENOTEMPTY}:
                 raise
-    return next(cache_entry.glob("asset.*"))
+    return next(cache_entry.glob("asset.*")), "downloaded"
 
 
 class AssetPlan:
@@ -141,6 +143,8 @@ class AssetPlan:
         self.assets: dict[str, Asset] = {}
         self.paths: set[str] = set()
         self.published: dict[str, str] = {}
+        self.skipped_external: set[str] = set()
+        self.counts = dict(downloaded=0, cached=0, failed=0, skipped_external=0)
 
     def _source(self, destination: str) -> tuple[str, SplitResult, str | None]:
         url, _ = urldefrag(normalize_href(destination))
@@ -154,7 +158,11 @@ class AssetPlan:
 
     def collect(self, destination: str, section: str, slug: str) -> None:
         url, parsed, video = self._source(destination)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or url in self.assets:
+        if url in self.assets:
+            return
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            if parsed.scheme or parsed.netloc:
+                self.skipped_external.add(url)
             return
         if video is not None:
             path = self._reserve(PurePosixPath("files/videos"), video, "")
@@ -167,6 +175,8 @@ class AssetPlan:
             directory = PurePosixPath("files", _clean_name(section, "archive"), _clean_name(slug, "page"))
             path = self._reserve(directory, _clean_name(filename.stem, "file"), extension)
             self.assets[url] = Asset(url, path)
+        else:
+            self.skipped_external.add(url)
 
     def _reserve(self, directory: PurePosixPath, stem: str, extension: str) -> PurePosixPath:
         path = directory / (stem + extension)
@@ -200,15 +210,15 @@ class AssetPlan:
         if self.include_youtube and command is None:
             warnings.append("yt-dlp was not found on PATH. Skipping YouTube downloads.")
 
-        def publish(asset: Asset) -> tuple[str | None, str | None]:
+        def publish(asset: Asset) -> tuple[DownloadStatus, str | None, str | None]:
+            if asset.video and command is None:
+                return "skipped_external", None, None
             cache_entry = cache_dir / _url_key(asset.url)
             check_reference_output(root, cache_entry)
             try:
-                cached = _cache_entry(asset, cache_entry, command, options)
+                cached, status = _cache_entry(asset, cache_entry, command, options)
             except (OSError, HTTPException, ValueError) as error:
-                return None, f"Could not download {asset.url}: {error}"
-            if cached is None:
-                return None, None
+                return "failed", None, f"Could not download {asset.url}: {error}"
             local = asset.path.with_suffix(cached.suffix) if asset.video else asset.path
             target = output / local
             check_reference_output(root, target.parent)
@@ -218,10 +228,13 @@ class AssetPlan:
                 copied = Path(staging) / target.name
                 copyfile(cached, copied)
                 copied.replace(target)
-            return local.as_posix(), None
+            return status, local.as_posix(), None
 
+        self.counts["skipped_external"] = len(self.skipped_external)
         with ThreadPoolExecutor(max_workers=options.max_workers) as workers:
-            for asset, (local, warning) in zip(self.assets.values(), workers.map(publish, self.assets.values())):
+            results = workers.map(publish, self.assets.values())
+            for asset, (status, local, warning) in zip(self.assets.values(), results):
+                self.counts[status] += 1
                 if local is not None:
                     self.published[asset.url] = local
                 if warning is not None:

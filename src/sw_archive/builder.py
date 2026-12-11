@@ -4,11 +4,12 @@ from collections.abc import Callable
 from functools import partial
 from html import escape
 from itertools import groupby
+import json
 from pathlib import Path
 import re
 from shutil import copyfile
 import sys
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 from . import check_reference_output
@@ -18,7 +19,7 @@ from .search import index_page, search_files
 from .urls import normalize_href
 
 
-type LinkDestination = Callable[[str], str]
+type LinkDestination = Callable[[str], str | None]
 type LocalAsset = Callable[[str], str | None]
 
 
@@ -41,7 +42,8 @@ def _destination(url: str) -> str:
 
 
 def _link(url: str, label_html: str, destination: LinkDestination) -> str:
-    return f'<a href="{escape(destination(url))}">{label_html}</a>'
+    href = destination(url)
+    return "" if href is None else f'<a href="{escape(href)}">{label_html}</a>'
 
 
 def _inline(text: str, destination: LinkDestination) -> str:
@@ -62,7 +64,7 @@ def _inline(text: str, destination: LinkDestination) -> str:
     return "".join(parts)
 
 
-def _body(markdown: str, destination: LinkDestination) -> str:
+def _body(markdown: str, destination: LinkDestination, *, prune: bool) -> tuple[str, bool]:
     def classify(line: str) -> tuple[str, str]:
         if heading := HEADING.fullmatch(line):
             return f"h{len(heading[1])}", heading[2]
@@ -75,20 +77,27 @@ def _body(markdown: str, destination: LinkDestination) -> str:
         return ("p", line) if line.strip() else ("", "")
 
     blocks = []
+    has_content = False
     for kind, lines in groupby(map(classify, markdown.splitlines()), key=lambda line: line[0]):
         if kind == "p":
             text = "\n".join(line for _, line in lines)
-            blocks.append(f"<p>{_inline(text, destination)}</p>")
+            paragraph = _inline(text, destination)
+            if paragraph.strip() or not prune:
+                blocks.append(f"<p>{paragraph}</p>")
+                has_content = True
         elif kind == "hr":
             blocks.extend("<hr>" for _ in lines)
         elif kind in {"ul", "ol", "button-list"}:
             tag = "ul" if kind == "button-list" else kind
             attributes = ' class="button-list"' if kind == "button-list" else ""
-            items = "\n".join(f"<li>{_inline(line, destination)}</li>" for _, line in lines)
-            blocks.append(f"<{tag}{attributes}>\n{items}\n</{tag}>")
+            rendered = (_inline(line, destination) for _, line in lines)
+            items = "\n".join(f"<li>{item}</li>" for item in rendered if item.strip() or not prune)
+            if items or not prune:
+                blocks.append(f"<{tag}{attributes}>\n{items}\n</{tag}>")
+                has_content = True
         elif kind:
             blocks.extend(f"<{kind}>{_inline(line, destination)}</{kind}>" for _, line in lines)
-    return "\n".join(blocks)
+    return "\n".join(blocks), has_content
 
 
 def _record(value: YAMLValue) -> dict[str, YAMLValue]:
@@ -108,12 +117,15 @@ def _labeled_link(value: YAMLValue, destination: LinkDestination) -> str:
     return _link(str(link["href"]), escape(str(link["label"])), destination)
 
 
-def _navigation(nav: dict[str, YAMLValue], destination: LinkDestination) -> str:
+def _navigation(nav: dict[str, YAMLValue], destination: LinkDestination, *, prune: bool = False) -> str:
     sections = []
     for index, item in enumerate(_items(nav["sections"])):
         section = _record(item)
         label = escape(str(section["label"]))
-        links = "\n".join(f"<li>{_labeled_link(link, destination)}</li>" for link in _items(section["links"]))
+        rendered = (_labeled_link(link, destination) for link in _items(section["links"]))
+        links = "\n".join(f"<li>{link}</li>" for link in rendered if link)
+        if prune and not links:
+            continue
         menu_id = f"nav-section-{index}"
         sections.append(
             f'<li class="nav-section"><button type="button" aria-expanded="false" '
@@ -153,8 +165,8 @@ def _symbol_region(
     label = escape(str(region["label"]))
     attributes = f'class="symbol-region" style="{style}" aria-label="{label}"'
     if "href" in region:
-        url = escape(destination(str(region["href"])))
-        return f'<a {attributes} href="{url}"></a>'
+        url = destination(str(region["href"]))
+        return "" if url is None else f'<a {attributes} href="{escape(url)}"></a>'
     return f'<button {attributes} type="button" aria-haspopup="dialog"></button>'
 
 
@@ -182,19 +194,23 @@ def _symbol_explorer(explorer: dict[str, YAMLValue], title: str, destination: Li
 
 def _page_content(
     page: Page, destination: LinkDestination, local_asset: LocalAsset | None = None,
-) -> str:
-    content = _body(page.markdown, destination)
+) -> str | None:
+    content, has_content = _body(page.markdown, destination, prune=local_asset is not None)
     if not re.search(r"^# ", page.markdown, re.MULTILINE):
         content = f"<h1>{escape(page.title)}</h1>\n{content}"
     if "youtube_embed" in page.metadata:
         embed = str(page.metadata["youtube_embed"])
         url = local_asset(embed) if local_asset is not None else None
         if url is not None:
+            has_content = True
             content += f'\n<video class="video" src="{escape(url)}" controls aria-label="SignWriting video"></video>'
-        else:
+        elif local_asset is None:
             content += f'\n<iframe class="video" src="{escape(embed)}" title="SignWriting video" allowfullscreen></iframe>'
     if "symbol_explorer" in page.metadata:
+        has_content = True
         content += "\n" + _symbol_explorer(_record(page.metadata["symbol_explorer"]), page.title, destination)
+    if local_asset is not None and not has_content and page.slug != "index":
+        return None
     return content
 
 
@@ -230,22 +246,55 @@ def _record_links(collect: Callable[[str], None], url: str) -> str:
     return url
 
 
+def _asset_copies(root: Path) -> dict[str, Path]:
+    assets = root / "assets"
+    copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
+    shared_assets = ("site.css", "site.js", "symbol-explorer.js", "search.js")
+    for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
+        copies[source.relative_to(root).as_posix()] = source
+    return copies
+
+
+def _local_destination(url: str, pages: set[str], assets: dict[str, Path]) -> str | None:
+    href = urlsplit(_destination(url))
+    if href.scheme or href.netloc:
+        return None
+    if not href.path:
+        return urlunsplit(href)
+    path = urlsplit(urljoin("file:///", href.path)).path.lstrip("/") or "index.html"
+    name = unquote(path)
+    if name not in pages and name not in assets:
+        return None
+    return urlunsplit(("", "", path, href.query, href.fragment))
+
+
 def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = None) -> int:
     """Build all content pages and copy their assets to the output directory."""
     content = root / "content"
     pages = [read_page(path) for path in sorted(content.glob("*.md"))]
     if not pages:
         raise ValueError(f"No Markdown pages found in {content}")
+    copies = _asset_copies(root)
+    page_names = {f"{page.slug}.html" for page in pages}
+    surviving = page_names.copy()
+    plan: AssetPlan | None = None
     try:
         nav = read_nav(content / "nav.yaml")
         destination: LinkDestination = _destination
         local_asset: LocalAsset | None = None
         if offline is not None:
             plan = AssetPlan(offline.include_youtube)
+            def collect_external(plan: AssetPlan, url: str, section: str, slug: str) -> None:
+                if _local_destination(url, page_names, copies) is None:
+                    plan.collect(url, section, slug)
+
             for page in pages:
-                collect = partial(plan.collect, section=str(page.metadata.get("section", "archive")), slug=page.slug)
-                _page_content(page, partial(_record_links, collect), collect)
-            collect_nav = partial(plan.collect, section="index", slug="index")
+                collect = partial(collect_external, plan, section=str(page.metadata.get("section", "archive")),
+                                  slug=page.slug)
+                _page_content(page, partial(_record_links, collect))
+                if "youtube_embed" in page.metadata:
+                    collect(str(page.metadata["youtube_embed"]))
+            collect_nav = partial(collect_external, plan, section="index", slug="index")
             _navigation(nav, partial(_record_links, collect_nav))
             if offline.dry_run:
                 plan.describe()
@@ -254,32 +303,39 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
             for warning in plan.download(root, output, offline):
                 print(f"Warning: {warning}", file=sys.stderr)
 
-            def offline_destination(url: str) -> str:
-                return plan.local_path(url) or _destination(url)
+            def offline_destination(url: str, plan: AssetPlan = plan) -> str | None:
+                if local := plan.local_path(url):
+                    return local
+                return _local_destination(url, surviving, copies)
 
             destination = offline_destination
             local_asset = plan.local_path
 
-        navigation = _navigation(nav, destination)
-        documents = {}
-        entries = []
-        for page in pages:
-            name = f"{page.slug}.html"
-            article = _page_content(page, destination, local_asset)
-            documents[name] = _render(page, navigation, article)
-            entries.append(index_page(page, name, article))
+        while True:
+            articles = {}
+            for page in pages:
+                name = f"{page.slug}.html"
+                if name in surviving:
+                    article = _page_content(page, destination, local_asset)
+                    if article is not None:
+                        articles[name] = (page, article)
+            if articles.keys() == surviving:
+                break
+            surviving = set(articles)
+
+        navigation = _navigation(nav, destination, prune=offline is not None)
+        documents = {name: _render(page, navigation, article) for name, (page, article) in articles.items()}
+        entries = [index_page(page, name, article) for name, (page, article) in articles.items()]
     except KeyError as error:
         raise ValueError(f"Missing YAML field: {error}") from error
 
     indexes = search_files(entries)
-    assets = root / "assets"
-    copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
-    shared_assets = ("site.css", "site.js", "symbol-explorer.js", "search.js")
-    for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
-        copies[source.relative_to(root).as_posix()] = source
-
+    report = None if plan is None else plan.counts | {"pruned_pages": len(page_names - surviving)}
+    if report is not None:
+        documents["offline-report.json"] = json.dumps(report, indent=2) + "\n"
+    stale_pages = [output / name for name in sorted(page_names - surviving - copies.keys())]
     targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
-    for target in (output, *targets):
+    for target in (output, *targets, *stale_pages):
         check_reference_output(root, target)
     for directory in {target.parent for target in targets}:
         directory.mkdir(parents=True, exist_ok=True)
@@ -289,8 +345,16 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
         (output / name).write_text(document, encoding="utf-8")
 
     sitemap = ElementTree.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
-    for name in documents:
+    for name in articles:
         ElementTree.SubElement(ElementTree.SubElement(sitemap, "url"), "loc").text = f"https://{DOMAIN}/{name}"
     ElementTree.ElementTree(sitemap).write(output / "sitemap.xml", encoding="utf-8", xml_declaration=True)
     (output / "CNAME").write_text(f"{DOMAIN}\n", encoding="utf-8")
-    return len(documents)
+    for stale_page in stale_pages:
+        stale_page.unlink(missing_ok=True)
+    if report is not None:
+        print(
+            f'Offline build: {report["downloaded"]} downloaded, {report["cached"]} cached, '
+            f'{report["failed"]} failed, {report["skipped_external"]} skipped external, '
+            f'{report["pruned_pages"]} pruned page(s).'
+        )
+    return len(articles)
