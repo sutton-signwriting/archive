@@ -1,13 +1,16 @@
 """Render the online SignWriting archive and its publishing files."""
 
 from html import escape
+from itertools import groupby
 from pathlib import Path
 import re
-from shutil import copy2, copytree
+from shutil import copyfile
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
 
+from . import REFERENCE_SNAPSHOT
 from .parser import Page, YAMLValue, read_nav, read_page
+from .urls import normalize_href
 
 
 DOMAIN = "m.signwriting.org"
@@ -21,11 +24,10 @@ HEADING = re.compile(r"^(#{1,6}) (.+)$")
 
 
 def _destination(url: str) -> str:
+    url = normalize_href(url)
     parsed = urlsplit(url)
     if parsed.hostname == DOMAIN and parsed.scheme in {"", "http", "https"}:
         return urlunsplit(("", "", parsed.path.lstrip("/") or "index.html", parsed.query, parsed.fragment))
-    if url.startswith("http://www.signwriting.org/"):
-        return "https://" + url.removeprefix("http://")
     return url
 
 
@@ -52,24 +54,31 @@ def _inline(text: str) -> str:
 
 
 def _body(markdown: str) -> str:
+    def classify(line: str) -> tuple[str, str]:
+        if heading := HEADING.fullmatch(line):
+            return f"h{len(heading[1])}", heading[2]
+        if item := LIST_ITEM.fullmatch(line):
+            marker = item["marker"]
+            kind = {"-": "button-list", "*": "ul"}.get(marker, "ol")
+            return kind, item["text"]
+        if line == "---":
+            return "hr", ""
+        return ("p", line) if line.strip() else ("", "")
+
     blocks = []
-    for block in re.split(r"\n\s*\n", markdown.strip()):
-        if not block:
-            continue
-        if heading := HEADING.fullmatch(block):
-            level = len(heading[1])
-            blocks.append(f"<h{level}>{_inline(heading[2])}</h{level}>")
-        elif block == "---":
-            blocks.append("<hr>")
-        elif all(items := list(map(LIST_ITEM.fullmatch, block.splitlines()))):
-            entries = [item for item in items if item is not None]
-            marker = entries[0]["marker"]
-            tag = "ol" if marker.endswith(".") else "ul"
-            attributes = ' class="button-list"' if marker == "-" else ""
-            links = "\n".join(f'<li>{_inline(item["text"])}</li>' for item in entries)
-            blocks.append(f"<{tag}{attributes}>\n{links}\n</{tag}>")
-        else:
-            blocks.append(f"<p>{_inline(block)}</p>")
+    for kind, lines in groupby(map(classify, markdown.splitlines()), key=lambda line: line[0]):
+        if kind == "p":
+            text = "\n".join(line for _, line in lines)
+            blocks.append(f"<p>{_inline(text)}</p>")
+        elif kind == "hr":
+            blocks.extend("<hr>" for _ in lines)
+        elif kind in {"ul", "ol", "button-list"}:
+            tag = "ul" if kind == "button-list" else kind
+            attributes = ' class="button-list"' if kind == "button-list" else ""
+            items = "\n".join(f"<li>{_inline(line)}</li>" for _, line in lines)
+            blocks.append(f"<{tag}{attributes}>\n{items}\n</{tag}>")
+        elif kind:
+            blocks.extend(f"<{kind}>{_inline(line)}</{kind}>" for _, line in lines)
     return "\n".join(blocks)
 
 
@@ -85,7 +94,7 @@ def _items(value: YAMLValue) -> list[YAMLValue]:
     return value
 
 
-def _nav_link(value: YAMLValue) -> str:
+def _labeled_link(value: YAMLValue) -> str:
     link = _record(value)
     return _link(str(link["href"]), escape(str(link["label"])))
 
@@ -95,7 +104,7 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
     for index, item in enumerate(_items(nav["sections"])):
         section = _record(item)
         label = escape(str(section["label"]))
-        links = "\n".join(f"<li>{_nav_link(link)}</li>" for link in _items(section["links"]))
+        links = "\n".join(f"<li>{_labeled_link(link)}</li>" for link in _items(section["links"]))
         menu_id = f"nav-section-{index}"
         sections.append(
             f'<li class="nav-section"><button type="button" aria-expanded="false" '
@@ -105,7 +114,7 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
     menus = "\n".join(sections)
     return f"""<header class="site-header">
 <nav class="site-nav" aria-label="Main navigation">
-  {_nav_link(nav["brand"])}
+  {_labeled_link(nav["brand"])}
   <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-menu" hidden>Menu</button>
   <ul class="nav-sections" id="site-menu">
     {menus}
@@ -129,7 +138,7 @@ def _page_content(page: Page) -> str:
         content += f'\n<img src="{image}" width="{width}" height="{height}" alt="{alt}">'
         # Keep the overview's group destinations usable until the interactive overlay is added.
         regions = [_record(area) for area in _items(explorer["areas"])]
-        links = [f"<li>{_nav_link(region)}</li>" for region in regions if "href" in region]
+        links = [f"<li>{_labeled_link(region)}</li>" for region in regions if "href" in region]
         if links:
             content += '\n<ul class="button-list">\n' + "\n".join(links) + "\n</ul>"
     return content
@@ -172,12 +181,20 @@ def build_site(root: Path, output: Path) -> int:
     except KeyError as error:
         raise ValueError(f"Missing YAML field: {error}") from error
 
-    output.mkdir(parents=True, exist_ok=True)
     assets = root / "assets"
-    copytree(assets / "static", output, dirs_exist_ok=True)
-    copytree(assets / "symbol-explorer", output / "assets/symbol-explorer", dirs_exist_ok=True)
-    for name in ("site.css", "site.js"):
-        copy2(assets / name, output / "assets" / name)
+    copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
+    for source in [assets / "site.css", assets / "site.js", *assets.glob("symbol-explorer/*.png")]:
+        copies[source.relative_to(root).as_posix()] = source
+
+    reference = (root / REFERENCE_SNAPSHOT).resolve()
+    targets = [output / name for name in (*copies, *documents, "sitemap.xml", "CNAME")]
+    for target in (output, *targets):
+        if target.resolve().is_relative_to(reference):
+            raise ValueError(f"Output would overwrite the reference snapshot: {target}")
+    for directory in {target.parent for target in targets}:
+        directory.mkdir(parents=True, exist_ok=True)
+    for path, source in copies.items():
+        copyfile(source, output / path)
     for name, document in documents.items():
         (output / name).write_text(document, encoding="utf-8")
 

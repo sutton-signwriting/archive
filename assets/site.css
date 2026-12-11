@@ -102,19 +102,17 @@ img { display: block; max-width: 100%; height: auto; }
 }
 .button-list a:hover { background: #e8f3f7; text-decoration: underline; }
 
-@media (min-width: 48rem) {
-  .nav-sections { display: flex; flex-wrap: wrap; gap: .25rem; width: auto; }
-  .nav-section { position: relative; margin: 0; }
-  .nav-section button { width: auto; }
-  .nav-links {
-    position: absolute;
-    z-index: 1;
-    top: 100%;
-    min-width: 14rem;
-    border: 1px solid #bacdd8;
-    border-radius: .4rem;
-    background: white;
-    box-shadow: 0 .4rem 1rem #16293920;
-  }
-  .nav-section:nth-last-child(-n + 2) .nav-links { right: 0; }
+[data-desktop] .nav-sections { display: flex; flex-wrap: wrap; gap: .25rem; width: auto; }
+[data-desktop] .nav-section { position: relative; margin: 0; }
+[data-desktop] .nav-section button { width: auto; }
+[data-desktop] .nav-links {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  min-width: 14rem;
+  border: 1px solid #bacdd8;
+  border-radius: .4rem;
+  background: white;
+  box-shadow: 0 .4rem 1rem #16293920;
 }
+[data-desktop] .nav-section:nth-last-child(-n + 2) .nav-links { right: 0; }

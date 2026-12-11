@@ -4,6 +4,7 @@ import os
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+from shutil import which
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +14,16 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = "https://m.signwriting.org/"
+
+
+def run_build(root: Path, output: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "sw_archive", "build", "--out", str(output)],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+    )
 
 
 class PageTags(HTMLParser):
@@ -33,13 +44,7 @@ class OnlineBuildTests(unittest.TestCase):
         temp = TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.output = Path(temp.name) / "archive"
-        build = subprocess.run(
-            [sys.executable, "-m", "sw_archive", "build", "--out", str(cls.output)],
-            cwd=ROOT,
-            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-            capture_output=True,
-            text=True,
-        )
+        build = run_build(ROOT, cls.output)
         if build.returncode:
             raise RuntimeError(build.stderr)
 
@@ -66,14 +71,12 @@ class OnlineBuildTests(unittest.TestCase):
             self.assertEqual((self.output / relative).read_bytes(), image.read_bytes())
 
     def test_internal_links_resolve_and_pages_use_semantic_layout(self) -> None:
-        legacy = re.compile(r"bootstrap|jquery|popper", re.IGNORECASE)
         for source in sorted((ROOT / "content").glob("*.md")):
             with self.subTest(page=source.stem):
                 page = self.output / source.with_suffix(".html").name
                 parsed = PageTags(page)
                 for landmark in ("header", "nav", "main", "article"):
                     self.assertEqual(sum(tag == landmark for tag, _ in parsed.tags), 1)
-                self.assertFalse(re.search(r"<\?php", page.read_text(encoding="utf-8"), re.IGNORECASE))
                 stylesheets = [attrs.get("href") for tag, attrs in parsed.tags
                                if tag == "link" and attrs.get("rel") == "stylesheet"]
                 self.assertEqual(stylesheets, ["assets/site.css"])
@@ -81,19 +84,26 @@ class OnlineBuildTests(unittest.TestCase):
                     for attr in ("href", "src"):
                         if not (destination := attrs.get(attr)):
                             continue
-                        self.assertIsNone(legacy.search(destination), destination)
                         url = urlsplit(urljoin(SITE + page.name, destination))
                         if url.hostname == "m.signwriting.org":
                             self.assertNotIn(".php", url.path.lower(), destination)
                             target = unquote(url.path.lstrip("/")) or "index.html"
                             self.assertTrue((self.output / target).is_file(), destination)
 
+    def test_pages_and_site_assets_have_no_legacy_dependencies(self) -> None:
+        legacy = re.compile(r"\b(?:bootstrap|jquery|popper)\b|<\?php", re.IGNORECASE)
+        pages = [self.output / source.with_suffix(".html").name for source in (ROOT / "content").glob("*.md")]
+        for path in [*pages, self.output / "assets/site.css", self.output / "assets/site.js"]:
+            with self.subTest(file=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), legacy)
+
     def test_nav_and_layout_in_headless_chromium(self) -> None:
         configured = os.environ.get("CHROMIUM_PATH")
-        browser = Path(configured) if configured else (
+        cached = (
             Path.home() / ".cache/ms-playwright/chromium_headless_shell-1187/chrome-linux/headless_shell"
         )
-        if not configured and not browser.is_file():
+        browser = configured or (str(cached) if cached.is_file() else which("chromium") or which("chromium-browser"))
+        if not browser:
             self.skipTest("Headless Chromium unavailable. Set CHROMIUM_PATH to its executable.")
 
         # An iframe sets the actual layout viewport, even below Chromium's
@@ -102,7 +112,7 @@ class OnlineBuildTests(unittest.TestCase):
         harness.write_text(BROWSER_TEST, encoding="utf-8")
         result = subprocess.run(
             [
-                str(browser), "--no-sandbox", "--disable-gpu",
+                browser, "--no-sandbox", "--disable-gpu",
                 "--allow-file-access-from-files", "--no-proxy-server",
                 "--host-resolver-rules=MAP * ~NOTFOUND",
                 "--virtual-time-budget=10000", "--dump-dom", harness.as_uri(),
@@ -113,6 +123,47 @@ class OnlineBuildTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('<output id="result">PASS</output>', result.stdout.partition("<script>")[0])
+
+
+class BuildFixtureTests(unittest.TestCase):
+    def test_heading_and_button_list_need_no_blank_line_between_them(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").symlink_to(ROOT / "assets", target_is_directory=True)
+            (root / "content").mkdir()
+            (root / "content/nav.yaml").symlink_to(ROOT / "content/nav.yaml")
+            (root / "content/index.md").write_text(
+                "---\ntitle: Example\ndescription: Fixture\nsection: index\nslug: index\n---\n"
+                "# Example\n- [Read more](about-overview.html)\n",
+                encoding="utf-8",
+            )
+            output = root / "dist"
+            build = run_build(root, output)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            page = (output / "index.html").read_text(encoding="utf-8")
+            self.assertIn('<h1>Example</h1>\n<ul class="button-list">', page)
+            self.assertIn('<li><a href="about-overview.html">Read more</a></li>', page)
+
+    def test_build_rejects_output_that_would_overwrite_the_reference_snapshot(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("content", "assets"):
+                (root / name).symlink_to(ROOT / name, target_is_directory=True)
+            reference = root / "work/reference/m_signwriting_org"
+            reference.mkdir(parents=True)
+            original = reference / "index.html"
+            original.write_text("Legacy snapshot", encoding="utf-8")
+            output = root / "build"
+            output.mkdir()
+            (output / "index.html").symlink_to(original)
+
+            for target in (reference, output):
+                with self.subTest(target=target):
+                    build = run_build(root, target)
+                    self.assertEqual(build.returncode, 1, build.stderr)
+                    self.assertIn("reference snapshot", build.stderr)
+                    self.assertEqual(original.read_text(encoding="utf-8"), "Legacy snapshot")
+                    self.assertEqual(list(reference.iterdir()), [original])
 
 
 BROWSER_TEST = """<!doctype html>

@@ -21,13 +21,14 @@ function closeSection(restoreFocus = false) {
 }
 
 function updateLayout() {
-  const focusWasInside = menu.contains(document.activeElement);
-  const toggleHadFocus = document.activeElement === toggle;
-  closeSection(desktop.matches);
-  toggle.hidden = desktop.matches;
-  disclose(toggle, menu, desktop.matches);
-  if (!desktop.matches && focusWasInside) toggle.focus();
-  if (desktop.matches && toggleHadFocus) menu.querySelector("button").focus();
+  const active = document.activeElement;
+  const wide = desktop.matches;
+  closeSection(wide && openSection?.panel.contains(active));
+  nav.toggleAttribute("data-desktop", wide);
+  toggle.hidden = wide;
+  disclose(toggle, menu, wide);
+  if (!wide && menu.contains(active)) toggle.focus();
+  if (wide && active === toggle) menu.querySelector("button").focus();
 }
 
 for (const button of menu.querySelectorAll("button[aria-controls]")) {

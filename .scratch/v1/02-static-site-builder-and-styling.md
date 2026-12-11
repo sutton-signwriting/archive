@@ -1,7 +1,7 @@
 # 02 Static site builder, semantic HTML, and modern CSS
 
 Blocked by: 01
-Status: ready-for-agent
+Status: resolved
 Type: build
 
 ## Goal
@@ -17,3 +17,8 @@ Build the online static site generator (`PYTHONPATH=src python3 -m sw_archive bu
 - Headless Chromium test verifies `index.html`, a library listing page, and a leaf PDF page render cleanly with working nav dropdowns at 320px and 1200px.
 
 ## Comments
+
+- Implemented by `gpt-6.2-sol` with `medium` reasoning effort, as recorded in the Codex session header.
+- `PYTHONPATH=src python3 -m sw_archive build` generates all 243 pages, the shared stylesheet and navigation, the static and symbol explorer assets, `sitemap.xml`, and `CNAME`. The link audit matched 897 legacy page destinations and 40 brand and navigation destinations, including external PHP endpoints. The symbol explorer overview links directly to all 30 groups. Ticket 03 covers the interactive regions.
+- The two-axis code review found four Standards findings and four Spec findings. The follow-up protects the read-only snapshot, shares URL normalization and the navigation breakpoint, names the shared link renderer, handles adjacent Markdown headings and lists, keeps content focus on resize, finds Chromium on PATH, and checks generated HTML, CSS, and JavaScript for legacy dependencies. All findings were addressed.
+- Final verification exited 0 for `python3 -m unittest discover -v` (14 tests), the default build, strict mypy, Python compilation, `node --check assets/site.js`, the legacy-link audit, and a separate Chromium resize and focus check. The suite exercised navigation and layout on the home, Textbooks, and SignWriting Basics pages at 320px and 1200px.

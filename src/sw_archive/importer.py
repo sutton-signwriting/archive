@@ -11,6 +11,8 @@ from shutil import copyfile
 from typing import NamedTuple
 from urllib.parse import quote
 
+from .urls import normalize_href
+
 
 VOID_TAGS = {"area", "br", "hr", "img", "input", "link", "meta"}
 BLOCK_TAGS = {"div", "h1", "h2", "hr", "ol", "p", "ul"}
@@ -70,15 +72,6 @@ def _plain_text(element: Element) -> str:
     )
 
 
-def _href(url: str) -> str:
-    # Browsers trim surrounding whitespace, remove tabs/newlines and encode spaces.
-    url = url.strip().translate(str.maketrans("", "", "\t\n\r"))
-    old_prefix = "http://www.signwriting.org/"
-    if url.startswith(old_prefix):
-        return "https://www.signwriting.org/" + url.removeprefix(old_prefix)
-    return url
-
-
 def _inline(content: Element | str) -> str:
     if isinstance(content, str):
         return re.sub(r"([\\`*_\[\]<>])", r"\\\1", _space(content))
@@ -88,7 +81,7 @@ def _inline(content: Element | str) -> str:
     if content.tag in {"cite", "em"} and text.strip():
         return re.sub(r"^( *)(.*?)( *)$", r"\1*\2*\3", text)
     if content.tag == "a":
-        url = quote(_href(content.attrs["href"]), safe=":/?#[]@!$&'*+,;=%-._~")
+        url = quote(normalize_href(content.attrs["href"]), safe=":/?#[]@!$&'*+,;=%-._~")
         return f"[{text.strip()}]({url})"
     return text
 
@@ -163,7 +156,7 @@ def _explorer_fields(body: Element) -> list[str]:
             "label": area.attrs["alt"],
         }
         if "onclick" not in area.attrs:
-            region["href"] = _href(area.attrs["href"])
+            region["href"] = normalize_href(area.attrs["href"])
         lines.extend(_yaml_item(region, "    "))
     return lines
 
@@ -196,7 +189,7 @@ def _page_markdown(path: Path) -> str:
 
 
 def _nav_link(anchor: Element) -> dict[str, Scalar]:
-    return {"label": _space(_plain_text(anchor)).strip(), "href": _href(anchor.attrs["href"])}
+    return {"label": _space(_plain_text(anchor)).strip(), "href": normalize_href(anchor.attrs["href"])}
 
 
 def _navigation(path: Path) -> str:
