@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 from shutil import copyfile
+from typing import NamedTuple
 from urllib.parse import quote
 
 
@@ -92,11 +93,16 @@ def _inline(content: Element | str) -> str:
     return text
 
 
-def _body_blocks(container: Element) -> Iterator[tuple[bool, str]]:
+class MarkdownBlock(NamedTuple):
+    text: str
+    is_button: bool = False
+
+
+def _body_blocks(container: Element) -> Iterator[MarkdownBlock]:
     for child in container.children:
         if isinstance(child, str):
             if child.strip():
-                yield False, _inline(child).strip()
+                yield MarkdownBlock(_inline(child).strip())
             continue
         tag = child.tag
         if tag == "div":
@@ -106,25 +112,25 @@ def _body_blocks(container: Element) -> Iterator[tuple[bool, str]]:
             if tag.startswith("h"):
                 text = "#" * int(tag[1]) + " " + text
             if text:
-                yield False, text
+                yield MarkdownBlock(text)
         elif tag == "a":
-            yield True, "- " + _inline(child)
+            yield MarkdownBlock("- " + _inline(child), is_button=True)
         elif tag in {"ul", "ol"}:
             items = []
             for index, item in enumerate(child.find("li"), 1):
                 # Use a different bullet from button links to keep adjacent lists separate.
                 marker = f"{index}." if tag == "ol" else "*"
                 items.append(f"{marker} {_inline(item).strip()}")
-            yield False, "\n".join(items)
+            yield MarkdownBlock("\n".join(items))
         elif tag == "hr":
-            yield False, "---"
+            yield MarkdownBlock("---")
 
 
 def _markdown_body(body: Element) -> str:
     blocks = []
-    for is_button, entries in groupby(_body_blocks(body), key=lambda block: block[0]):
+    for is_button, entries in groupby(_body_blocks(body), key=lambda block: block.is_button):
         separator = "\n" if is_button else "\n\n"
-        blocks.append(separator.join(text for _, text in entries))
+        blocks.append(separator.join(block.text for block in entries))
     return "\n\n".join(blocks)
 
 
@@ -227,15 +233,14 @@ def import_reference(reference: Path, output: Path) -> int:
         for source in sorted(reference.glob("symbol-explorer-*.png"))
     })
 
-    for relative in (*documents, *assets):
-        if (output / relative).resolve().is_relative_to(reference):
-            raise ValueError(f"Output would overwrite the reference snapshot: {output / relative}")
+    targets = [output / relative for relative in (*documents, *assets)]
+    for target in targets:
+        if target.resolve().is_relative_to(reference):
+            raise ValueError(f"Output would overwrite the reference snapshot: {target}")
+    for directory in {target.parent for target in targets}:
+        directory.mkdir(parents=True, exist_ok=True)
     for relative, markdown in documents.items():
-        target = output / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8")
+        (output / relative).write_text(markdown, encoding="utf-8")
     for relative, source in assets.items():
-        target = output / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        copyfile(source, target)
+        copyfile(source, output / relative)
     return len(pages)

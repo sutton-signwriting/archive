@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,17 +51,19 @@ class ReferenceTags(HTMLParser):
 def reference_url(raw: str) -> str:
     # Compare destinations after the browser's treatment of legacy attribute whitespace.
     url = re.sub(r"[\t\r\n]", "", raw.strip())
-    return unquote(re.sub(r"^http://www\.signwriting\.org/", "https://www.signwriting.org/", url))
+    url = re.sub(r"^http://www\.signwriting\.org/", "https://www.signwriting.org/", url)
+    return url.replace(" ", "%20")
 
 
-def scalar_fields(lines: list[str]) -> dict[str, object]:
+def scalar_fields(lines: list[str], indent: str = "") -> dict[str, object]:
     """Read the JSON-compatible scalars in the importer's YAML subset."""
     fields = {}
     for line in lines:
-        name, value = line.strip().split(": ", 1)
-        if not re.fullmatch(r"[a-z_]+", name) or name in fields:
+        name, value = line.split(": ", 1)
+        key = name.removeprefix(indent)
+        if name != indent + key or not re.fullmatch(r"[a-z_]+", key) or key in fields:
             raise ValueError(f"Invalid or repeated YAML key: {line}")
-        fields[name] = json.loads(value)
+        fields[key] = json.loads(value)
     return fields
 
 
@@ -177,13 +178,16 @@ class ReferenceImportTests(unittest.TestCase):
                     for attrs in reference.tags["a"] + reference.tags["area"]
                     if not attrs["href"].startswith("javascript:")
                 ]
-                self.assertEqual([unquote(url) for url in links], expected)
+                self.assertEqual(links, expected)
                 self.assertNotIn("http://www.signwriting.org/", "\n".join(links))
 
     def test_navigation_preserves_brand_and_six_dropdowns(self) -> None:
         nav = (self.output / "content/nav.yaml").read_text(encoding="utf-8")
         brand, sections = nav.removeprefix("brand:\n").split("sections:\n")
-        self.assertEqual(scalar_fields(brand.splitlines()), {"label": "SignWriting", "href": "index.html"})
+        self.assertEqual(
+            scalar_fields(brand.splitlines(), indent="  "),
+            {"label": "SignWriting", "href": "index.html"},
+        )
         labels = [json.loads(label) for label in re.findall(r"^  - label: (.+)$", sections, re.M)]
         self.assertEqual(labels, ["Software", "Library", "Learning", "Community", "News", "About"])
         menu_links = [
@@ -213,7 +217,7 @@ class ReferenceImportTests(unittest.TestCase):
                 }
                 if "alt" in image:
                     expected_image["alt"] = image["alt"]
-                self.assertEqual(scalar_fields(image_fields.splitlines()), expected_image)
+                self.assertEqual(scalar_fields(image_fields.splitlines(), indent="  "), expected_image)
                 self.assertEqual(path.read_bytes(), (REFERENCE / image["src"]).read_bytes())
                 items = re.split(r"^    - ", regions, flags=re.M)
                 self.assertEqual(items.pop(0), "")
@@ -227,7 +231,10 @@ class ReferenceImportTests(unittest.TestCase):
                     if not attrs["href"].startswith("javascript:"):
                         area["href"] = attrs["href"]
                     expected_regions.append(area)
-                self.assertEqual([scalar_fields(item.splitlines()) for item in items], expected_regions)
+                actual_regions = [
+                    scalar_fields(("      " + item).splitlines(), indent="      ") for item in items
+                ]
+                self.assertEqual(actual_regions, expected_regions)
 
     def test_copies_only_expected_static_assets(self) -> None:
         assets = self.output / "assets"
