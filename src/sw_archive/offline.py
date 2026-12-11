@@ -1,6 +1,5 @@
 """Plan external asset downloads and publish cached files for offline builds."""
 
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from errno import EEXIST, ENOTEMPTY
@@ -11,10 +10,11 @@ import re
 from shutil import copyfile, which
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import parse_qs, unquote, urldefrag, urlsplit
+from urllib.parse import SplitResult, parse_qs, unquote, urldefrag, urlsplit
 from urllib.request import urlopen
 
-from . import REFERENCE_SNAPSHOT
+from . import check_reference_output
+from .urls import normalize_href
 
 
 DIRECT_EXTENSIONS = {
@@ -39,15 +39,6 @@ class Asset:
     video: bool = False
 
 
-def check_write_path(root: Path, target: Path) -> None:
-    resolved = target.resolve()
-    if resolved.is_relative_to((root / REFERENCE_SNAPSHOT).resolve()):
-        raise ValueError(f"Output would overwrite the reference snapshot: {target}")
-    if any(resolved.is_relative_to((Path.home() / directory).resolve())
-           for directory in ("Projects", ".codex", ".grok")):
-        raise ValueError(f"Output would overwrite a read-only directory: {target}")
-
-
 def _clean_name(value: str, fallback: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "-", value).strip(".-_")[:100] or fallback
 
@@ -65,13 +56,7 @@ def _download_file(url: str, target: Path, timeout: float) -> None:
             raise ValueError("response ended before the declared Content-Length")
 
 
-def _download_url(destination: str) -> str:
-    url, _ = urldefrag(destination)
-    return "https:" + url if url.startswith("//") else url
-
-
-def _youtube_id(url: str) -> str | None:
-    parsed = urlsplit(url)
+def _youtube_id(parsed: SplitResult) -> str | None:
     parts = parsed.path.strip("/").split("/")
     if parsed.hostname == "youtu.be" and len(parts) == 1:
         candidate = parts[0]
@@ -86,6 +71,20 @@ def _youtube_id(url: str) -> str | None:
     else:
         return None
     return candidate if re.fullmatch(r"[a-zA-Z0-9_-]{11}", candidate) else None
+
+
+def _media_fragment(parsed: SplitResult) -> str:
+    query = parse_qs(parsed.query)
+    start = query.get("t") or query.get("start") or parse_qs(parsed.fragment).get("t")
+    if start:
+        value = start[0]
+        if re.fullmatch(r"[0-9]+", value):
+            return f"t={value}"
+        match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", value)
+        if match:
+            hours, minutes, seconds = (int(part or 0) for part in match.groups())
+            return f"t={hours * 3600 + minutes * 60 + seconds}"
+    return parsed.fragment
 
 
 def _download_video(command: str, asset: Asset, staging: Path, timeout: float) -> Path:
@@ -107,11 +106,11 @@ def _download_video(command: str, asset: Asset, staging: Path, timeout: float) -
 def _cache_entry(
     asset: Asset, cache_entry: Path, command: str | None, options: OfflineOptions,
 ) -> Path | None:
-    cached = next(cache_entry.glob("asset.*"), None)
-    if cached is not None:
-        return cached
     if asset.video and command is None:
         return None
+    cached = next((path for path in cache_entry.glob("asset.*") if path.is_file()), None)
+    if cached is not None:
+        return cached
 
     cache_dir = cache_entry.parent
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -143,31 +142,31 @@ class AssetPlan:
         self.paths: set[str] = set()
         self.published: dict[str, str] = {}
 
-    def collector(self, section: str, slug: str) -> Callable[[str], str]:
-        directory = PurePosixPath("files", _clean_name(section, "archive"), _clean_name(slug, "page"))
+    def _source(self, destination: str) -> tuple[str, SplitResult, str | None]:
+        url, _ = urldefrag(normalize_href(destination))
+        if url.startswith("//"):
+            url = "https:" + url
+        parsed = urlsplit(url)
+        video = _youtube_id(parsed) if self.include_youtube and parsed.scheme in {"http", "https"} else None
+        if video is not None:
+            url = f"https://www.youtube.com/watch?v={video}"
+        return url, parsed, video
 
-        def collect(destination: str) -> str:
-            url = _download_url(destination)
-            parsed = urlsplit(url)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-                return destination
-            video = _youtube_id(url) if self.include_youtube else None
-            if video is not None:
-                url = f"https://www.youtube.com/watch?v={video}"
-            if url in self.assets:
-                return destination
+    def collect(self, destination: str, section: str, slug: str) -> None:
+        url, parsed, video = self._source(destination)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or url in self.assets:
+            return
+        if video is not None:
+            path = self._reserve(PurePosixPath("files/videos"), video, "")
+            self.assets[url] = Asset(url, path, video=True)
+            return
 
-            filename = PurePosixPath(unquote(parsed.path.rsplit("/", 1)[-1]))
-            extension = filename.suffix.lower()
-            if video is not None:
-                path = self._reserve(PurePosixPath("files/videos"), video, "")
-                self.assets[url] = Asset(url, path, video=True)
-            elif extension in DIRECT_EXTENSIONS:
-                path = self._reserve(directory, _clean_name(filename.stem, "file"), extension)
-                self.assets[url] = Asset(url, path)
-            return destination
-
-        return collect
+        filename = PurePosixPath(unquote(parsed.path.rsplit("/", 1)[-1]))
+        extension = filename.suffix.lower()
+        if extension in DIRECT_EXTENSIONS:
+            directory = PurePosixPath("files", _clean_name(section, "archive"), _clean_name(slug, "page"))
+            path = self._reserve(directory, _clean_name(filename.stem, "file"), extension)
+            self.assets[url] = Asset(url, path)
 
     def _reserve(self, directory: PurePosixPath, stem: str, extension: str) -> PurePosixPath:
         path = directory / (stem + extension)
@@ -178,15 +177,13 @@ class AssetPlan:
         self.paths.add(path.as_posix().casefold())
         return path
 
-    def rewrite(self, destination: str) -> str:
-        url = _download_url(destination)
-        video = _youtube_id(url) if self.include_youtube else None
-        if video is not None:
-            url = f"https://www.youtube.com/watch?v={video}"
+    def local_path(self, destination: str) -> str | None:
+        url, _, video = self._source(destination)
         if local := self.published.get(url):
-            fragment = urlsplit(destination).fragment
-            return local + ("#" + fragment if fragment else "")
-        return destination
+            parsed = urlsplit(destination)
+            fragment = _media_fragment(parsed) if video is not None else parsed.fragment
+            return f"{local}#{fragment}" if fragment else local
+        return None
 
     def describe(self) -> None:
         print(f"Dry run: {len(self.assets)} unique assets")
@@ -196,14 +193,16 @@ class AssetPlan:
 
     def download(self, root: Path, output: Path, options: OfflineOptions) -> list[str]:
         cache_dir = root / options.cache_dir
+        if self.assets:
+            check_reference_output(root, cache_dir)
         command = which("yt-dlp") if self.include_youtube else None
         warnings = []
         if self.include_youtube and command is None:
-            warnings.append("yt-dlp was not found on PATH. Skipping uncached YouTube downloads.")
+            warnings.append("yt-dlp was not found on PATH. Skipping YouTube downloads.")
 
         def publish(asset: Asset) -> tuple[str | None, str | None]:
             cache_entry = cache_dir / _url_key(asset.url)
-            check_write_path(root, cache_entry)
+            check_reference_output(root, cache_entry)
             try:
                 cached = _cache_entry(asset, cache_entry, command, options)
             except (OSError, HTTPException, ValueError) as error:
@@ -212,7 +211,8 @@ class AssetPlan:
                 return None, None
             local = asset.path.with_suffix(cached.suffix) if asset.video else asset.path
             target = output / local
-            check_write_path(root, target)
+            check_reference_output(root, target.parent)
+            check_reference_output(root, target)
             target.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=target.parent) as staging:
                 copied = Path(staging) / target.name

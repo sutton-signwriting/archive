@@ -1,6 +1,7 @@
 """Render the SignWriting archive and its publishing files."""
 
 from collections.abc import Callable
+from functools import partial
 from html import escape
 from itertools import groupby
 from pathlib import Path
@@ -10,13 +11,15 @@ import sys
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
 
-from .offline import AssetPlan, OfflineOptions, check_write_path
+from . import check_reference_output
+from .offline import AssetPlan, OfflineOptions
 from .parser import Page, YAMLValue, read_nav, read_page
 from .search import index_page, search_files
 from .urls import normalize_href
 
 
 type LinkDestination = Callable[[str], str]
+type LocalAsset = Callable[[str], str | None]
 
 
 DOMAIN = "m.signwriting.org"
@@ -156,7 +159,7 @@ def _symbol_region(
 
 
 def _symbol_explorer(explorer: dict[str, YAMLValue], title: str, destination: LinkDestination) -> str:
-    image = escape(destination(str(explorer["image"])))
+    image = escape(str(explorer["image"]))
     alt = escape(str(explorer.get("alt", title)))
     width, height = int(str(explorer["width"])), int(str(explorer["height"]))
     if width <= 0 or height <= 0:
@@ -177,14 +180,16 @@ def _symbol_explorer(explorer: dict[str, YAMLValue], title: str, destination: Li
     return grid
 
 
-def _page_content(page: Page, destination: LinkDestination) -> str:
+def _page_content(
+    page: Page, destination: LinkDestination, local_asset: LocalAsset | None = None,
+) -> str:
     content = _body(page.markdown, destination)
     if not re.search(r"^# ", page.markdown, re.MULTILINE):
         content = f"<h1>{escape(page.title)}</h1>\n{content}"
     if "youtube_embed" in page.metadata:
         embed = str(page.metadata["youtube_embed"])
-        url = destination(embed)
-        if url != _destination(embed):
+        url = local_asset(embed) if local_asset is not None else None
+        if url is not None:
             content += f'\n<video class="video" src="{escape(url)}" controls aria-label="SignWriting video"></video>'
         else:
             content += f'\n<iframe class="video" src="{escape(embed)}" title="SignWriting video" allowfullscreen></iframe>'
@@ -220,6 +225,11 @@ def _render(page: Page, navigation: str, content: str) -> str:
 """
 
 
+def _record_links(collect: Callable[[str], None], url: str) -> str:
+    collect(url)
+    return url
+
+
 def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = None) -> int:
     """Build all content pages and copy their assets to the output directory."""
     content = root / "content"
@@ -229,31 +239,33 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
     try:
         nav = read_nav(content / "nav.yaml")
         destination: LinkDestination = _destination
+        local_asset: LocalAsset | None = None
         if offline is not None:
             plan = AssetPlan(offline.include_youtube)
             for page in pages:
-                collect = plan.collector(str(page.metadata.get("section", "archive")), page.slug)
-                _page_content(page, lambda url: collect(_destination(url)))
-            collect = plan.collector("index", "index")
-            _navigation(nav, lambda url: collect(_destination(url)))
+                collect = partial(plan.collect, section=str(page.metadata.get("section", "archive")), slug=page.slug)
+                _page_content(page, partial(_record_links, collect), collect)
+            collect_nav = partial(plan.collect, section="index", slug="index")
+            _navigation(nav, partial(_record_links, collect_nav))
             if offline.dry_run:
                 plan.describe()
                 return len(pages)
-            check_write_path(root, output)
+            check_reference_output(root, output)
             for warning in plan.download(root, output, offline):
                 print(f"Warning: {warning}", file=sys.stderr)
 
             def offline_destination(url: str) -> str:
-                return plan.rewrite(_destination(url))
+                return plan.local_path(url) or _destination(url)
 
             destination = offline_destination
+            local_asset = plan.local_path
 
         navigation = _navigation(nav, destination)
         documents = {}
         entries = []
         for page in pages:
             name = f"{page.slug}.html"
-            article = _page_content(page, destination)
+            article = _page_content(page, destination, local_asset)
             documents[name] = _render(page, navigation, article)
             entries.append(index_page(page, name, article))
     except KeyError as error:
@@ -268,7 +280,7 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
 
     targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
     for target in (output, *targets):
-        check_write_path(root, target)
+        check_reference_output(root, target)
     for directory in {target.parent for target in targets}:
         directory.mkdir(parents=True, exist_ok=True)
     for path, source in copies.items():

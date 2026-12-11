@@ -1,7 +1,7 @@
 # 05 Offline build mode: asset downloader, cache, and link rewriter
 
 Blocked by: 02, 04
-Status: ready-for-agent
+Status: resolved
 Type: build
 
 ## Goal
@@ -16,3 +16,8 @@ Implement `python3 -m sw_archive build --offline` to download direct linked file
 - Unit tests (`tests/test_offline.py`) spin up a local `http.server` fixture serving mock PDFs, zips, and 404s (no live internet required), verifying download, naming, caching, `--dry-run`, link rewriting, and mocked `yt-dlp` integration.
 
 ## Comments
+
+- Implemented by `gpt-6.2-sol` with `medium` reasoning effort, as recorded in the Codex session header.
+- The offline build downloads direct files to `files/<section>/<page-slug>/`, shares repeated URLs, and reuses cached files. `--include-youtube` downloads shared videos to `files/videos/` and replaces the home-page embed with a local video player when available. `--dry-run` lists planned assets without writing files or making requests. Ticket 06 covers pruning and the offline report.
+- The Standards review led to a shared URL lookup, explicit local video resolution, checks on the actual staging directories, and skipping YouTube links when `yt-dlp` is missing. The Spec review led to same-host file discovery, preserved YouTube start times, and restoration of the existing online output rules. All ticket 05 findings were addressed.
+- Verification exited 0 for the focused offline tests (8 tests), full unittest suite (26 tests), strict mypy, Python compilation, `git diff --check`, online build (243 pages), and a full-content offline dry run (520 planned assets). Offline tests used loopback HTTP fixtures and mocked `yt-dlp`.
