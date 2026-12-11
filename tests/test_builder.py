@@ -271,7 +271,31 @@ function check(condition, message) {
 }
 
 function waitForLoad(frame) {
-  return new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        clearInterval(poll);
+        resolve();
+      }
+    };
+    frame.addEventListener("load", finish, {once: true});
+    // Full Chrome headless can hold window.load when an external iframe is blocked by host-resolver-rules.
+    const poll = setInterval(() => {
+      try {
+        const doc = frame.contentDocument;
+        if (
+          doc &&
+          doc.location.href !== "about:blank" &&
+          doc.readyState !== "loading" &&
+          doc.querySelector("main iframe[src^='https://']")
+        ) {
+          setTimeout(finish, 50);
+        }
+      } catch {}
+    }, 20);
+  });
 }
 
 async function loadPage(width, page) {
