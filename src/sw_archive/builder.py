@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from functools import partial
-from html import escape
+from html import escape, unescape
 from itertools import groupby
 import json
 from pathlib import Path
@@ -31,6 +31,9 @@ INLINE = re.compile(
 )
 LIST_ITEM = re.compile(r"^(?P<marker>[-*]|\d+\.) (?P<text>.*)$")
 HEADING = re.compile(r"^(#{1,6}) (.+)$")
+INLINE_FORMATTING = re.compile(r"</?em>|<br>")
+ANCHOR_HREF = re.compile(r'(<a [^>]*?href=")([^"]*)"')
+ELEMENT_ID = re.compile(r' id="([^"]+)"')
 
 
 def _destination(url: str) -> str:
@@ -77,27 +80,42 @@ def _body(markdown: str, destination: LinkDestination, *, prune: bool) -> tuple[
         return ("p", line) if line.strip() else ("", "")
 
     blocks = []
-    has_content = False
+    has_prose = False
+    has_link_list = False
+
+    def list_destination(url: str) -> str | None:
+        nonlocal has_link_list
+        has_link_list = True
+        return destination(url)
+
+    def visible(html: str) -> bool:
+        return not prune or bool(INLINE_FORMATTING.sub("", html).strip())
+
     for kind, lines in groupby(map(classify, markdown.splitlines()), key=lambda line: line[0]):
         if kind == "p":
             text = "\n".join(line for _, line in lines)
             paragraph = _inline(text, destination)
-            if paragraph.strip() or not prune:
+            if visible(paragraph):
                 blocks.append(f"<p>{paragraph}</p>")
-                has_content = True
+                has_prose = True
         elif kind == "hr":
             blocks.extend("<hr>" for _ in lines)
         elif kind in {"ul", "ol", "button-list"}:
             tag = "ul" if kind == "button-list" else kind
             attributes = ' class="button-list"' if kind == "button-list" else ""
-            rendered = (_inline(line, destination) for _, line in lines)
-            items = "\n".join(f"<li>{item}</li>" for item in rendered if item.strip() or not prune)
+            rendered = (_inline(line, list_destination) for _, line in lines)
+            items = "\n".join(f"<li>{item}</li>" for item in rendered if visible(item))
             if items or not prune:
                 blocks.append(f"<{tag}{attributes}>\n{items}\n</{tag}>")
-                has_content = True
+                has_prose = True
         elif kind:
-            blocks.extend(f"<{kind}>{_inline(line, destination)}</{kind}>" for _, line in lines)
-    return "\n".join(blocks), has_content
+            for _, line in lines:
+                heading = _inline(line, destination)
+                if visible(heading):
+                    blocks.append(f"<{kind}>{heading}</{kind}>")
+    html = "\n".join(blocks)
+    # A link list with no usable links is empty even if it has an introduction.
+    return html, "<a href=" in html or (has_prose and not has_link_list)
 
 
 def _record(value: YAMLValue) -> dict[str, YAMLValue]:
@@ -193,9 +211,9 @@ def _symbol_explorer(explorer: dict[str, YAMLValue], title: str, destination: Li
 
 
 def _page_content(
-    page: Page, destination: LinkDestination, local_asset: LocalAsset | None = None,
+    page: Page, destination: LinkDestination, local_asset: LocalAsset | None = None, *, prune: bool = False,
 ) -> str | None:
-    content, has_content = _body(page.markdown, destination, prune=local_asset is not None)
+    content, has_content = _body(page.markdown, destination, prune=prune)
     if not re.search(r"^# ", page.markdown, re.MULTILINE):
         content = f"<h1>{escape(page.title)}</h1>\n{content}"
     if "youtube_embed" in page.metadata:
@@ -204,12 +222,12 @@ def _page_content(
         if url is not None:
             has_content = True
             content += f'\n<video class="video" src="{escape(url)}" controls aria-label="SignWriting video"></video>'
-        elif local_asset is None:
+        elif not prune:
             content += f'\n<iframe class="video" src="{escape(embed)}" title="SignWriting video" allowfullscreen></iframe>'
     if "symbol_explorer" in page.metadata:
         has_content = True
         content += "\n" + _symbol_explorer(_record(page.metadata["symbol_explorer"]), page.title, destination)
-    if local_asset is not None and not has_content and page.slug != "index":
+    if prune and not has_content and page.slug != "index":
         return None
     return content
 
@@ -268,6 +286,38 @@ def _local_destination(url: str, pages: set[str], assets: dict[str, Path]) -> st
     return urlunsplit(("", "", path, href.query, href.fragment))
 
 
+def _previous_pages(sitemap: Path) -> set[str]:
+    try:
+        locations = ElementTree.parse(sitemap).findall("./{*}url/{*}loc")
+    except (FileNotFoundError, ElementTree.ParseError):
+        return set()
+    pages = set()
+    for location in locations:
+        url = location.text or ""
+        name = url.removeprefix(f"https://{DOMAIN}/")
+        if url != name and re.fullmatch(r"[^/\\?#]+\.html", name):
+            pages.add(name)
+    return pages
+
+
+def _fix_page_fragments(documents: dict[str, str]) -> dict[str, str]:
+    # The renderer escapes attribute values and emits IDs and hrefs in double quotes.
+    page_ids = {name: set(ELEMENT_ID.findall(document)) for name, document in documents.items()}
+
+    def fix_links(name: str, document: str) -> str:
+        def replace(match: re.Match[str]) -> str:
+            href = urlsplit(unescape(match[2]))
+            target = unquote(href.path) or name
+            if href.fragment and target in page_ids and unquote(href.fragment) not in page_ids[target]:
+                path = href.path or name
+                return match[1] + escape(urlunsplit(href._replace(path=path, fragment=""))) + '"'
+            return match[0]
+
+        return ANCHOR_HREF.sub(replace, document)
+
+    return {name: fix_links(name, document) for name, document in documents.items()}
+
+
 def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = None) -> int:
     """Build all content pages and copy their assets to the output directory."""
     content = root / "content"
@@ -284,6 +334,7 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
         local_asset: LocalAsset | None = None
         if offline is not None:
             plan = AssetPlan(offline.include_youtube)
+
             def collect_external(plan: AssetPlan, url: str, section: str, slug: str) -> None:
                 if _local_destination(url, page_names, copies) is None:
                     plan.collect(url, section, slug)
@@ -291,9 +342,7 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
             for page in pages:
                 collect = partial(collect_external, plan, section=str(page.metadata.get("section", "archive")),
                                   slug=page.slug)
-                _page_content(page, partial(_record_links, collect))
-                if "youtube_embed" in page.metadata:
-                    collect(str(page.metadata["youtube_embed"]))
+                _page_content(page, partial(_record_links, collect), collect)
             collect_nav = partial(collect_external, plan, section="index", slug="index")
             _navigation(nav, partial(_record_links, collect_nav))
             if offline.dry_run:
@@ -316,7 +365,7 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
             for page in pages:
                 name = f"{page.slug}.html"
                 if name in surviving:
-                    article = _page_content(page, destination, local_asset)
+                    article = _page_content(page, destination, local_asset, prune=offline is not None)
                     if article is not None:
                         articles[name] = (page, article)
             if articles.keys() == surviving:
@@ -330,10 +379,14 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
         raise ValueError(f"Missing YAML field: {error}") from error
 
     indexes = search_files(entries)
+    previously_built = set()
+    if offline is not None:
+        documents = _fix_page_fragments(documents)
+        previously_built = _previous_pages(output / "sitemap.xml")
     report = None if plan is None else plan.counts | {"pruned_pages": len(page_names - surviving)}
     if report is not None:
         documents["offline-report.json"] = json.dumps(report, indent=2) + "\n"
-    stale_pages = [output / name for name in sorted(page_names - surviving - copies.keys())]
+    stale_pages = [output / name for name in sorted((page_names | previously_built) - surviving - copies.keys())]
     targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
     for target in (output, *targets, *stale_pages):
         check_reference_output(root, target)

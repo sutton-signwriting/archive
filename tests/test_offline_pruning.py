@@ -110,3 +110,31 @@ class OfflinePruningTests(OfflineBuildFixture):
         self.assertEqual(json.loads(report.read_text(encoding="utf-8")), expected | {"downloaded": 0, "cached": 1})
         self.assertIn("0 downloaded, 1 cached, 1 failed, 2 skipped external, 1 pruned page(s)", second.stdout)
         self.assertCountEqual(self.requests, ["/book.pdf", "/missing.pdf", "/missing.pdf"])
+
+    def test_prunes_link_lists_with_only_an_introduction_or_empty_formatting(self) -> None:
+        self.page("index", "- [Publications](publications.html)\n- [Download](download.html)\n- [Hub](hub.html)")
+        self.page("publications", f"# Publications\n\nSelected publications:\n\n- [Article]({self.origin}/article)")
+        self.page("download", f"# Download\n\n- *[Missing]({self.origin}/missing.pdf)*<br>")
+        self.page("hub", "# Hub\n\n## [Read the FAQ](faq.html)")
+        self.page("faq", "SignWriting records signed languages.\n\n- An example of prose in a list.")
+
+        self.build()
+
+        self.assertEqual({path.name for path in self.output.glob("*.html")}, {"index.html", "hub.html", "faq.html"})
+        self.assertIn("faq.html", self.destinations("hub.html"))
+
+    def test_cleans_up_removed_source_pages_and_missing_fragments(self) -> None:
+        self.page("index", "- [FAQ](faq.html#missing)\n- [Top](faq.html#main)\n- [Old](old.html)")
+        self.page("faq", "SignWriting records signed languages. [Read above](#missing)")
+        self.page("old", f"[Old link]({self.origin}/catalog)")
+        online = run_build(self.root, self.output)
+        self.assertEqual(online.returncode, 0, online.stderr)
+        (self.content / "old.md").unlink()
+        (self.output / "unmanaged.html").write_text("Outside the build", encoding="utf-8")
+
+        self.build()
+
+        self.assertFalse((self.output / "old.html").exists())
+        self.assertTrue((self.output / "unmanaged.html").is_file())
+        self.assertEqual(self.destinations("index.html"), ["#main", "index.html", "faq.html", "faq.html#main"])
+        self.assertEqual(self.destinations("faq.html"), ["#main", "index.html", "faq.html"])
