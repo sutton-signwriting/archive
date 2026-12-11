@@ -1,7 +1,7 @@
 # 04 Offline-friendly client-side search
 
 Blocked by: 02
-Status: ready-for-agent
+Status: resolved
 Type: build
 
 ## Goal
@@ -15,3 +15,8 @@ Replace the legacy Google `sitesearch` form in the navbar with a fast, zero-depe
 - Headless Chromium test verifies typing a query in the navbar search returns clickable results at 320px and 1200px.
 
 ## Comments
+
+- Implemented by `gpt-6.2-sol` with `medium` reasoning effort, as recorded in the Codex session header.
+- The build emits `search-index.json` and `search-index.js` for all 243 content pages. The navbar searches the local script index over HTTP and `file://`, with linked results, sections, and excerpts. Search needs no external service.
+- The Standards review found two maintainability issues. Search now pairs display text with its normalized form, and the navigation and search dropdowns share their visual styles. The Spec review found that the symbol dialog's Close button was indexed and that query matching lacked a unit test. The fix keeps named symbol regions searchable, excludes the dialog control, and tests the production matcher against the generated index.
+- Final verification exited 0 for the builder tests (10 tests), full unittest suite (18 tests), default build (243 pages), strict mypy, Python compilation, JavaScript syntax checks, and `git diff --check`. Chromium verified search and result navigation at 320px and 1200px over HTTP and `file://`. The direct query unit test uses Node.js when available.

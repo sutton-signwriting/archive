@@ -135,10 +135,6 @@ img { display: block; max-width: 100%; height: auto; }
   z-index: 1;
   top: 100%;
   min-width: 14rem;
-  border: 1px solid #bacdd8;
-  border-radius: .4rem;
-  background: white;
-  box-shadow: 0 .4rem 1rem #16293920;
 }
 [data-desktop] .nav-section:nth-last-child(-n + 2) .nav-links { right: 0; }
 
@@ -173,6 +169,9 @@ img { display: block; max-width: 100%; height: auto; }
   margin: .25rem 0 0;
   padding: .25rem;
   list-style: none;
+}
+
+[data-desktop] .nav-links, .search-results {
   border: 1px solid #bacdd8;
   border-radius: .4rem;
   background: white;

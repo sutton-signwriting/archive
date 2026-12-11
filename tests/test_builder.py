@@ -1,10 +1,10 @@
 """Test the online build through the command line and its generated pages."""
 
+from functools import partial
+from html.parser import HTMLParser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from html.parser import HTMLParser
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 from shutil import which
@@ -100,7 +100,7 @@ class OnlineBuildTests(unittest.TestCase):
                             target = unquote(url.path.lstrip("/")) or "index.html"
                             self.assertTrue((self.output / target).is_file(), destination)
 
-    def test_search_index_covers_all_content_pages_and_known_search_terms(self) -> None:
+    def test_search_index_covers_all_content_pages_and_fields(self) -> None:
         entries = json.loads((self.output / "search-index.json").read_text(encoding="utf-8"))
         expected = [path.with_suffix(".html").name for path in (ROOT / "content").glob("*.md")]
         self.assertEqual(len(expected), 243)
@@ -114,6 +114,32 @@ class OnlineBuildTests(unittest.TestCase):
         self.assertIn("Portuguese edition American Sign Language examples", basics["linkLabels"])
         self.assertEqual(pages["learning-faq.html"]["title"], "Frequently Asked Questions")
         self.assertIn("Index on Circle", pages["symbol-explorer-group-1.html"]["linkLabels"])
+        self.assertNotIn("Close", pages["symbol-explorer-group-1.html"]["linkLabels"])
+
+    def test_search_matches_known_queries_against_the_generated_index(self) -> None:
+        node = which("node")
+        if not node:
+            self.skipTest("Node.js unavailable for the JavaScript unit test.")
+        script = """
+const fs = require("node:fs");
+const vm = require("node:vm");
+const index = JSON.parse(fs.readFileSync("search-index.json", "utf8"));
+const find = vm.runInNewContext(
+  fs.readFileSync("assets/search.js", "utf8") + "\\ncreateArchiveSearch(index)", { index }
+);
+const queries = process.argv.slice(1);
+console.log(JSON.stringify(queries.map(query => find(query).map(result => result.page.url))));
+"""
+        result = subprocess.run(
+            [node, "-e", script, "signwriting basics", "FAQ", "Index on Circle", "zz-no-such-page"],
+            cwd=self.output, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        basics, faq, symbol, missing = json.loads(result.stdout)
+        self.assertTrue(basics and basics[0] == "library-textbooks-basics.html", basics)
+        self.assertTrue(faq and faq[0] == "learning-faq.html", faq)
+        self.assertTrue(symbol and symbol[0] == "symbol-explorer-group-1.html", symbol)
+        self.assertEqual(missing, [])
 
     def test_pages_and_site_assets_have_no_legacy_dependencies(self) -> None:
         legacy = re.compile(r"\b(?:bootstrap|jquery|popper|imageMapResizer|jsPanel)\b|<\?php", re.IGNORECASE)
