@@ -1,17 +1,22 @@
-"""Render the online SignWriting archive and its publishing files."""
+"""Render the SignWriting archive and its publishing files."""
 
+from collections.abc import Callable
 from html import escape
 from itertools import groupby
 from pathlib import Path
 import re
 from shutil import copyfile
+import sys
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
 
-from . import REFERENCE_SNAPSHOT
+from .offline import AssetPlan, OfflineOptions, check_write_path
 from .parser import Page, YAMLValue, read_nav, read_page
 from .search import index_page, search_files
 from .urls import normalize_href
+
+
+type LinkDestination = Callable[[str], str]
 
 
 DOMAIN = "m.signwriting.org"
@@ -32,11 +37,11 @@ def _destination(url: str) -> str:
     return url
 
 
-def _link(url: str, label_html: str) -> str:
-    return f'<a href="{escape(_destination(url))}">{label_html}</a>'
+def _link(url: str, label_html: str, destination: LinkDestination) -> str:
+    return f'<a href="{escape(destination(url))}">{label_html}</a>'
 
 
-def _inline(text: str) -> str:
+def _inline(text: str, destination: LinkDestination) -> str:
     parts = []
     end = 0
     for match in INLINE.finditer(text):
@@ -46,15 +51,15 @@ def _inline(text: str) -> str:
         elif match["br"] is not None:
             parts.append("<br>")
         elif match["url"] is not None:
-            parts.append(_link(match["url"], _inline(match["label"])))
+            parts.append(_link(match["url"], _inline(match["label"], destination), destination))
         else:
-            parts.append(f'<em>{_inline(match["emphasis"])}</em>')
+            parts.append(f'<em>{_inline(match["emphasis"], destination)}</em>')
         end = match.end()
     parts.append(escape(text[end:]))
     return "".join(parts)
 
 
-def _body(markdown: str) -> str:
+def _body(markdown: str, destination: LinkDestination) -> str:
     def classify(line: str) -> tuple[str, str]:
         if heading := HEADING.fullmatch(line):
             return f"h{len(heading[1])}", heading[2]
@@ -70,16 +75,16 @@ def _body(markdown: str) -> str:
     for kind, lines in groupby(map(classify, markdown.splitlines()), key=lambda line: line[0]):
         if kind == "p":
             text = "\n".join(line for _, line in lines)
-            blocks.append(f"<p>{_inline(text)}</p>")
+            blocks.append(f"<p>{_inline(text, destination)}</p>")
         elif kind == "hr":
             blocks.extend("<hr>" for _ in lines)
         elif kind in {"ul", "ol", "button-list"}:
             tag = "ul" if kind == "button-list" else kind
             attributes = ' class="button-list"' if kind == "button-list" else ""
-            items = "\n".join(f"<li>{_inline(line)}</li>" for _, line in lines)
+            items = "\n".join(f"<li>{_inline(line, destination)}</li>" for _, line in lines)
             blocks.append(f"<{tag}{attributes}>\n{items}\n</{tag}>")
         elif kind:
-            blocks.extend(f"<{kind}>{_inline(line)}</{kind}>" for _, line in lines)
+            blocks.extend(f"<{kind}>{_inline(line, destination)}</{kind}>" for _, line in lines)
     return "\n".join(blocks)
 
 
@@ -95,17 +100,17 @@ def _items(value: YAMLValue) -> list[YAMLValue]:
     return value
 
 
-def _labeled_link(value: YAMLValue) -> str:
+def _labeled_link(value: YAMLValue, destination: LinkDestination) -> str:
     link = _record(value)
-    return _link(str(link["href"]), escape(str(link["label"])))
+    return _link(str(link["href"]), escape(str(link["label"])), destination)
 
 
-def _navigation(nav: dict[str, YAMLValue]) -> str:
+def _navigation(nav: dict[str, YAMLValue], destination: LinkDestination) -> str:
     sections = []
     for index, item in enumerate(_items(nav["sections"])):
         section = _record(item)
         label = escape(str(section["label"]))
-        links = "\n".join(f"<li>{_labeled_link(link)}</li>" for link in _items(section["links"]))
+        links = "\n".join(f"<li>{_labeled_link(link, destination)}</li>" for link in _items(section["links"]))
         menu_id = f"nav-section-{index}"
         sections.append(
             f'<li class="nav-section"><button type="button" aria-expanded="false" '
@@ -115,7 +120,7 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
     menus = "\n".join(sections)
     return f"""<header class="site-header">
 <nav class="site-nav" aria-label="Main navigation">
-  {_labeled_link(nav["brand"])}
+  {_labeled_link(nav["brand"], destination)}
   <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-menu" hidden>Menu</button>
   <ul class="nav-sections" id="site-menu">
     {menus}
@@ -130,7 +135,10 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
 </header>"""
 
 
-def _symbol_region(region: dict[str, YAMLValue], width: int, height: int) -> str:
+def _symbol_region(
+    region: dict[str, YAMLValue], width: int, height: int,
+    destination: LinkDestination,
+) -> str:
     coords = _items(region["coords"])
     if region["shape"] != "rect" or len(coords) != 4:
         raise ValueError("Expected four coordinates for a rectangular symbol region")
@@ -142,19 +150,19 @@ def _symbol_region(region: dict[str, YAMLValue], width: int, height: int) -> str
     label = escape(str(region["label"]))
     attributes = f'class="symbol-region" style="{style}" aria-label="{label}"'
     if "href" in region:
-        url = escape(_destination(str(region["href"])))
+        url = escape(destination(str(region["href"])))
         return f'<a {attributes} href="{url}"></a>'
     return f'<button {attributes} type="button" aria-haspopup="dialog"></button>'
 
 
-def _symbol_explorer(explorer: dict[str, YAMLValue], title: str) -> str:
-    image = escape(str(explorer["image"]))
+def _symbol_explorer(explorer: dict[str, YAMLValue], title: str, destination: LinkDestination) -> str:
+    image = escape(destination(str(explorer["image"])))
     alt = escape(str(explorer.get("alt", title)))
     width, height = int(str(explorer["width"])), int(str(explorer["height"]))
     if width <= 0 or height <= 0:
         raise ValueError("Expected positive symbol grid dimensions")
     regions = [_record(area) for area in _items(explorer["areas"])]
-    controls = "\n".join(_symbol_region(region, width, height) for region in regions)
+    controls = "\n".join(_symbol_region(region, width, height, destination) for region in regions)
     grid = f"""<div class="symbol-grid">
   <img src="{image}" width="{width}" height="{height}" alt="{alt}">
   {controls}
@@ -169,15 +177,19 @@ def _symbol_explorer(explorer: dict[str, YAMLValue], title: str) -> str:
     return grid
 
 
-def _page_content(page: Page) -> str:
-    content = _body(page.markdown)
+def _page_content(page: Page, destination: LinkDestination) -> str:
+    content = _body(page.markdown, destination)
     if not re.search(r"^# ", page.markdown, re.MULTILINE):
         content = f"<h1>{escape(page.title)}</h1>\n{content}"
     if "youtube_embed" in page.metadata:
-        url = escape(str(page.metadata["youtube_embed"]))
-        content += f'\n<iframe class="video" src="{url}" title="SignWriting video" allowfullscreen></iframe>'
+        embed = str(page.metadata["youtube_embed"])
+        url = destination(embed)
+        if url != _destination(embed):
+            content += f'\n<video class="video" src="{escape(url)}" controls aria-label="SignWriting video"></video>'
+        else:
+            content += f'\n<iframe class="video" src="{escape(embed)}" title="SignWriting video" allowfullscreen></iframe>'
     if "symbol_explorer" in page.metadata:
-        content += "\n" + _symbol_explorer(_record(page.metadata["symbol_explorer"]), page.title)
+        content += "\n" + _symbol_explorer(_record(page.metadata["symbol_explorer"]), page.title, destination)
     return content
 
 
@@ -208,19 +220,40 @@ def _render(page: Page, navigation: str, content: str) -> str:
 """
 
 
-def build_site(root: Path, output: Path) -> int:
+def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = None) -> int:
     """Build all content pages and copy their assets to the output directory."""
     content = root / "content"
     pages = [read_page(path) for path in sorted(content.glob("*.md"))]
     if not pages:
         raise ValueError(f"No Markdown pages found in {content}")
     try:
-        navigation = _navigation(read_nav(content / "nav.yaml"))
+        nav = read_nav(content / "nav.yaml")
+        destination: LinkDestination = _destination
+        if offline is not None:
+            plan = AssetPlan(offline.include_youtube)
+            for page in pages:
+                collect = plan.collector(str(page.metadata.get("section", "archive")), page.slug)
+                _page_content(page, lambda url: collect(_destination(url)))
+            collect = plan.collector("index", "index")
+            _navigation(nav, lambda url: collect(_destination(url)))
+            if offline.dry_run:
+                plan.describe()
+                return len(pages)
+            check_write_path(root, output)
+            for warning in plan.download(root, output, offline):
+                print(f"Warning: {warning}", file=sys.stderr)
+
+            def offline_destination(url: str) -> str:
+                return plan.rewrite(_destination(url))
+
+            destination = offline_destination
+
+        navigation = _navigation(nav, destination)
         documents = {}
         entries = []
         for page in pages:
             name = f"{page.slug}.html"
-            article = _page_content(page)
+            article = _page_content(page, destination)
             documents[name] = _render(page, navigation, article)
             entries.append(index_page(page, name, article))
     except KeyError as error:
@@ -233,11 +266,9 @@ def build_site(root: Path, output: Path) -> int:
     for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
         copies[source.relative_to(root).as_posix()] = source
 
-    reference = (root / REFERENCE_SNAPSHOT).resolve()
     targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
     for target in (output, *targets):
-        if target.resolve().is_relative_to(reference):
-            raise ValueError(f"Output would overwrite the reference snapshot: {target}")
+        check_write_path(root, target)
     for directory in {target.parent for target in targets}:
         directory.mkdir(parents=True, exist_ok=True)
     for path, source in copies.items():
