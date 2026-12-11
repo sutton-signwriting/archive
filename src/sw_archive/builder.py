@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 
 from . import REFERENCE_SNAPSHOT
 from .parser import Page, YAMLValue, read_nav, read_page
+from .search import index_page, search_files
 from .urls import normalize_href
 
 
@@ -119,6 +120,12 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
   <ul class="nav-sections" id="site-menu">
     {menus}
   </ul>
+  <div class="site-search" role="search" hidden>
+    <input type="search" aria-label="Search the archive" placeholder="Search the archive"
+           aria-controls="search-results" autocomplete="off">
+    <span class="search-status" role="status"></span>
+    <ul class="search-results" id="search-results" aria-label="Search results" hidden></ul>
+  </div>
 </nav>
 </header>"""
 
@@ -174,7 +181,7 @@ def _page_content(page: Page) -> str:
     return content
 
 
-def _render(page: Page, navigation: str) -> str:
+def _render(page: Page, navigation: str, content: str) -> str:
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -185,13 +192,15 @@ def _render(page: Page, navigation: str) -> str:
   <link rel="icon" href="favicon.ico">
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/site.js" defer></script>
+  <script src="search-index.js" defer></script>
+  <script src="assets/search.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 {navigation}
 <main id="main">
 <article>
-{_page_content(page)}
+{content}
 </article>
 </main>
 </body>
@@ -207,18 +216,25 @@ def build_site(root: Path, output: Path) -> int:
         raise ValueError(f"No Markdown pages found in {content}")
     try:
         navigation = _navigation(read_nav(content / "nav.yaml"))
-        documents = {f"{page.slug}.html": _render(page, navigation) for page in pages}
+        documents = {}
+        entries = []
+        for page in pages:
+            name = f"{page.slug}.html"
+            article = _page_content(page)
+            documents[name] = _render(page, navigation, article)
+            entries.append(index_page(page, name, article))
     except KeyError as error:
         raise ValueError(f"Missing YAML field: {error}") from error
 
+    indexes = search_files(entries)
     assets = root / "assets"
     copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
-    shared_assets = ("site.css", "site.js", "symbol-explorer.js")
+    shared_assets = ("site.css", "site.js", "symbol-explorer.js", "search.js")
     for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
         copies[source.relative_to(root).as_posix()] = source
 
     reference = (root / REFERENCE_SNAPSHOT).resolve()
-    targets = [output / name for name in (*copies, *documents, "sitemap.xml", "CNAME")]
+    targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
     for target in (output, *targets):
         if target.resolve().is_relative_to(reference):
             raise ValueError(f"Output would overwrite the reference snapshot: {target}")
@@ -226,7 +242,7 @@ def build_site(root: Path, output: Path) -> int:
         directory.mkdir(parents=True, exist_ok=True)
     for path, source in copies.items():
         copyfile(source, output / path)
-    for name, document in documents.items():
+    for name, document in (documents | indexes).items():
         (output / name).write_text(document, encoding="utf-8")
 
     sitemap = ElementTree.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")

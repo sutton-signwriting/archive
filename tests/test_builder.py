@@ -3,12 +3,15 @@
 import json
 import os
 from html.parser import HTMLParser
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 from shutil import which
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
@@ -97,6 +100,21 @@ class OnlineBuildTests(unittest.TestCase):
                             target = unquote(url.path.lstrip("/")) or "index.html"
                             self.assertTrue((self.output / target).is_file(), destination)
 
+    def test_search_index_covers_all_content_pages_and_known_search_terms(self) -> None:
+        entries = json.loads((self.output / "search-index.json").read_text(encoding="utf-8"))
+        expected = [path.with_suffix(".html").name for path in (ROOT / "content").glob("*.md")]
+        self.assertEqual(len(expected), 243)
+        self.assertCountEqual([entry["url"] for entry in entries], expected)
+        pages = {entry["url"]: entry for entry in entries}
+        basics = pages["library-textbooks-basics.html"]
+        self.assertEqual(basics["title"], "SignWriting Basics")
+        self.assertEqual(basics["description"], "This book offers a brief introduction to SignWriting")
+        self.assertEqual(basics["section"], "library")
+        self.assertIn("SignWriting Basics", basics["headings"])
+        self.assertIn("Portuguese edition American Sign Language examples", basics["linkLabels"])
+        self.assertEqual(pages["learning-faq.html"]["title"], "Frequently Asked Questions")
+        self.assertIn("Index on Circle", pages["symbol-explorer-group-1.html"]["linkLabels"])
+
     def test_pages_and_site_assets_have_no_legacy_dependencies(self) -> None:
         legacy = re.compile(r"\b(?:bootstrap|jquery|popper|imageMapResizer|jsPanel)\b|<\?php", re.IGNORECASE)
         pages = [self.output / source.with_suffix(".html").name for source in (ROOT / "content").glob("*.md")]
@@ -124,6 +142,32 @@ class OnlineBuildTests(unittest.TestCase):
                         self.assertEqual((tag, region.get("type")), ("button", "button"))
 
     def test_nav_and_symbol_explorer_in_headless_chromium(self) -> None:
+        harness = self.output.parent / "browser-test.html"
+        region_counts = {slug: len(areas) for slug, areas in self.reference_areas.items()}
+        harness.write_text(
+            BROWSER_HARNESS + BROWSER_TEST.replace("REFERENCE_REGION_COUNTS", json.dumps(region_counts)),
+            encoding="utf-8",
+        )
+        self.check_in_chromium(harness.as_uri(), "--allow-file-access-from-files")
+
+    def test_navbar_search_over_file_and_http_in_headless_chromium(self) -> None:
+        harness = self.output.parent / "search-test.html"
+        harness.write_text(BROWSER_HARNESS + SEARCH_BROWSER_TEST, encoding="utf-8")
+        with self.subTest(protocol="file"):
+            self.check_in_chromium(harness.as_uri(), "--allow-file-access-from-files")
+
+        handler = partial(SimpleHTTPRequestHandler, directory=str(harness.parent))
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with self.subTest(protocol="http"):
+                    self.check_in_chromium(f"http://127.0.0.1:{server.server_port}/{harness.name}")
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def check_in_chromium(self, url: str, *flags: str) -> None:
         configured = os.environ.get("CHROMIUM_PATH")
         cached = (
             Path.home() / ".cache/ms-playwright/chromium_headless_shell-1187/chrome-linux/headless_shell"
@@ -132,18 +176,13 @@ class OnlineBuildTests(unittest.TestCase):
         if not browser:
             self.skipTest("Headless Chromium unavailable. Set CHROMIUM_PATH to its executable.")
 
-        # An iframe sets the actual layout viewport, even below Chromium's
-        # minimum top-level window width. Exercise the generated file:// pages.
-        harness = self.output.parent / "browser-test.html"
-        region_counts = {slug: len(areas) for slug, areas in self.reference_areas.items()}
-        harness.write_text(BROWSER_TEST.replace("REFERENCE_REGION_COUNTS", json.dumps(region_counts)),
-                           encoding="utf-8")
+        # A file harness needs permission to inspect its iframes. The search
+        # harness also checks that the page never fetches the search index.
         result = subprocess.run(
             [
                 browser, "--no-sandbox", "--disable-gpu",
-                "--allow-file-access-from-files", "--no-proxy-server",
-                "--host-resolver-rules=MAP * ~NOTFOUND",
-                "--virtual-time-budget=10000", "--dump-dom", harness.as_uri(),
+                "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                "--virtual-time-budget=10000", "--dump-dom", *flags, url,
             ],
             timeout=30,
             capture_output=True,
@@ -194,13 +233,12 @@ class BuildFixtureTests(unittest.TestCase):
                     self.assertEqual(list(reference.iterdir()), [original])
 
 
-BROWSER_TEST = """<!doctype html>
+BROWSER_HARNESS = """<!doctype html>
 <meta charset="utf-8">
 <title>SignWriting archive browser test</title>
 <output id="result">Waiting for Chromium</output>
 <script>
 const result = document.getElementById("result");
-const referenceRegionCounts = REFERENCE_REGION_COUNTS;
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -211,6 +249,7 @@ function waitForLoad(frame) {
 }
 
 async function loadPage(width, page) {
+  // An iframe sets the layout viewport below Chromium's minimum window width.
   const frame = document.createElement("iframe");
   frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
   const loaded = waitForLoad(frame);
@@ -220,6 +259,16 @@ async function loadPage(width, page) {
   await loaded;
   return frame;
 }
+
+function report(run) {
+  window.addEventListener("DOMContentLoaded", () => {
+    run().then(() => result.textContent = "PASS", error => result.textContent = error.message);
+  });
+}
+"""
+
+BROWSER_TEST = """
+const referenceRegionCounts = REFERENCE_REGION_COUNTS;
 
 async function testPage(width, page, heading) {
   const frame = await loadPage(width, page);
@@ -337,8 +386,57 @@ async function run() {
   }
 }
 
-window.addEventListener("DOMContentLoaded", () => {
-  run().then(() => result.textContent = "PASS", error => result.textContent = error.message);
+report(run);
+</script>
+"""
+
+SEARCH_BROWSER_TEST = """
+report(async () => {
+  for (const width of [320, 1200]) {
+    const frame = await loadPage(width, "library-textbooks");
+    const doc = frame.contentDocument;
+    const view = frame.contentWindow;
+    const search = doc.querySelector('nav [role="search"]');
+    const input = search?.querySelector('input[type="search"]');
+    check(view.innerWidth === width && input?.getClientRects().length, `No search at ${width}px`);
+    const type = query => {
+      input.focus();
+      input.value = query;
+      input.dispatchEvent(new view.Event("input", {bubbles: true}));
+    };
+    for (const [query, url, title, section, snippet] of [
+      ["SignWriting Basics", "library-textbooks-basics.html", "SignWriting Basics", "Library", "brief introduction"],
+      ["FAQ", "learning-faq.html", "Frequently Asked Questions", "Learning", "Frequently-asked questions"],
+      ["Index on Circle", "symbol-explorer-group-1.html", "Index", "Symbol Explorer", "Index on Circle"]
+    ]) {
+      type(query);
+      const link = search.querySelector("a");
+      check(link?.getAttribute("href") === url && link.textContent.includes(title),
+        `Expected ${url} first for ${query} at ${width}px`);
+      check(link.getClientRects().length && search.textContent.includes(section)
+        && search.textContent.includes(snippet), `Missing visible result details for ${query}`);
+      check(doc.documentElement.scrollWidth <= width, "Search overflows viewport");
+    }
+    type("zz-no-such-page");
+    check(!search.querySelector("a") && search.textContent.includes("No matching pages"), "Missing empty state");
+    type("SignWriting Basics");
+    const link = search.querySelector("a");
+    link.focus();
+    link.dispatchEvent(new view.KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+    check(doc.activeElement === input && !link.getClientRects().length, "Escape did not close results");
+    type("SignWriting Basics");
+    check(!view.performance.getEntriesByType("resource").some(entry =>
+      ["fetch", "xmlhttprequest"].includes(entry.initiatorType) ||
+      new URL(entry.name).protocol !== view.location.protocol ||
+      new URL(entry.name).host !== view.location.host
+    ), "Search made a fetch or contacted an external server");
+    const loaded = waitForLoad(frame);
+    search.querySelector("a").click();
+    await loaded;
+    check(frame.contentWindow.location.pathname.endsWith("/library-textbooks-basics.html"),
+      "Search result did not navigate");
+    frame.remove();
+  }
 });
 </script>
 """
