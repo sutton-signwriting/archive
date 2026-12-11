@@ -102,6 +102,31 @@ img { display: block; max-width: 100%; height: auto; }
 }
 .button-list a:hover { background: #e8f3f7; text-decoration: underline; }
 
+.symbol-grid { position: relative; width: fit-content; max-width: 100%; }
+.symbol-region {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.symbol-region:hover,
+.symbol-region:focus-visible {
+  outline: 3px solid #b25500;
+  outline-offset: -3px;
+}
+
+.symbol-popup {
+  max-width: min(28rem, calc(100% - 2rem));
+  padding: 1rem;
+  border: 1px solid #bacdd8;
+  border-radius: .45rem;
+  color: inherit;
+}
+.symbol-popup::backdrop { background: #16293980; }
+.symbol-popup p { margin: 0 0 .75rem; font-weight: 650; }
+.symbol-popup button { font: inherit; cursor: pointer; }
+
 [data-desktop] .nav-sections { display: flex; flex-wrap: wrap; gap: .25rem; width: auto; }
 [data-desktop] .nav-section { position: relative; margin: 0; }
 [data-desktop] .nav-section button { width: auto; }

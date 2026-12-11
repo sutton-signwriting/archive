@@ -123,6 +123,45 @@ def _navigation(nav: dict[str, YAMLValue]) -> str:
 </header>"""
 
 
+def _symbol_region(region: dict[str, YAMLValue], width: int, height: int) -> str:
+    coords = _items(region["coords"])
+    if region["shape"] != "rect" or len(coords) != 4:
+        raise ValueError("Expected four coordinates for a rectangular symbol region")
+    left, top, right, bottom = (int(str(value)) for value in coords)
+    style = (
+        f"left:{left / width:.8%};top:{top / height:.8%};"
+        f"width:{(right - left) / width:.8%};height:{(bottom - top) / height:.8%}"
+    )
+    label = escape(str(region["label"]))
+    attributes = f'class="symbol-region" style="{style}" aria-label="{label}"'
+    if "href" in region:
+        url = escape(_destination(str(region["href"])))
+        return f'<a {attributes} href="{url}"></a>'
+    return f'<button {attributes} type="button" aria-haspopup="dialog"></button>'
+
+
+def _symbol_explorer(explorer: dict[str, YAMLValue], title: str) -> str:
+    image = escape(str(explorer["image"]))
+    alt = escape(str(explorer.get("alt", title)))
+    width, height = int(str(explorer["width"])), int(str(explorer["height"]))
+    if width <= 0 or height <= 0:
+        raise ValueError("Expected positive symbol grid dimensions")
+    regions = [_record(area) for area in _items(explorer["areas"])]
+    controls = "\n".join(_symbol_region(region, width, height) for region in regions)
+    grid = f"""<div class="symbol-grid">
+  <img src="{image}" width="{width}" height="{height}" alt="{alt}">
+  {controls}
+</div>"""
+    if any("href" not in region for region in regions):
+        grid += """
+<dialog class="symbol-popup" aria-labelledby="symbol-name">
+  <p id="symbol-name"></p>
+  <form method="dialog"><button type="submit" autofocus>Close</button></form>
+</dialog>
+<script src="assets/symbol-explorer.js" defer></script>"""
+    return grid
+
+
 def _page_content(page: Page) -> str:
     content = _body(page.markdown)
     if not re.search(r"^# ", page.markdown, re.MULTILINE):
@@ -131,16 +170,7 @@ def _page_content(page: Page) -> str:
         url = escape(str(page.metadata["youtube_embed"]))
         content += f'\n<iframe class="video" src="{url}" title="SignWriting video" allowfullscreen></iframe>'
     if "symbol_explorer" in page.metadata:
-        explorer = _record(page.metadata["symbol_explorer"])
-        image = escape(str(explorer["image"]))
-        alt = escape(str(explorer.get("alt", page.title)))
-        width, height = int(str(explorer["width"])), int(str(explorer["height"]))
-        content += f'\n<img src="{image}" width="{width}" height="{height}" alt="{alt}">'
-        # Keep the overview's group destinations usable until the interactive overlay is added.
-        regions = [_record(area) for area in _items(explorer["areas"])]
-        links = [f"<li>{_labeled_link(region)}</li>" for region in regions if "href" in region]
-        if links:
-            content += '\n<ul class="button-list">\n' + "\n".join(links) + "\n</ul>"
+        content += "\n" + _symbol_explorer(_record(page.metadata["symbol_explorer"]), page.title)
     return content
 
 
@@ -183,7 +213,8 @@ def build_site(root: Path, output: Path) -> int:
 
     assets = root / "assets"
     copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
-    for source in [assets / "site.css", assets / "site.js", *assets.glob("symbol-explorer/*.png")]:
+    shared_assets = ("site.css", "site.js", "symbol-explorer.js")
+    for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
         copies[source.relative_to(root).as_posix()] = source
 
     reference = (root / REFERENCE_SNAPSHOT).resolve()

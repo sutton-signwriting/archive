@@ -91,11 +91,33 @@ class OnlineBuildTests(unittest.TestCase):
                             self.assertTrue((self.output / target).is_file(), destination)
 
     def test_pages_and_site_assets_have_no_legacy_dependencies(self) -> None:
-        legacy = re.compile(r"\b(?:bootstrap|jquery|popper)\b|<\?php", re.IGNORECASE)
+        legacy = re.compile(r"\b(?:bootstrap|jquery|popper|imageMapResizer|jsPanel)\b|<\?php", re.IGNORECASE)
         pages = [self.output / source.with_suffix(".html").name for source in (ROOT / "content").glob("*.md")]
-        for path in [*pages, self.output / "assets/site.css", self.output / "assets/site.js"]:
+        scripts = sorted((self.output / "assets").glob("*.js"))
+        for path in [*pages, self.output / "assets/site.css", *scripts]:
             with self.subTest(file=path.name):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), legacy)
+
+    def test_symbol_explorer_regions_match_the_reference_snapshot(self) -> None:
+        reference = ROOT / "work/reference/m_signwriting_org"
+        if not reference.is_dir():
+            self.skipTest("Reference snapshot unavailable")
+        pages = sorted(reference.glob("symbol-explorer-*.html"))
+        self.assertEqual(len(pages), 31)
+        for page in pages:
+            with self.subTest(page=page.name):
+                legacy = [attrs for tag, attrs in PageTags(page).tags if tag == "area"]
+                regions = [
+                    (tag, attrs) for tag, attrs in PageTags(self.output / page.name).tags
+                    if "symbol-region" in (attrs.get("class") or "").split()
+                ]
+                self.assertEqual(len(regions), len(legacy))
+                for (tag, region), area in zip(regions, legacy, strict=True):
+                    self.assertEqual(region.get("aria-label"), area.get("alt"))
+                    if page.name == "symbol-explorer-groups.html":
+                        self.assertEqual((tag, region.get("href")), ("a", area.get("href")))
+                    else:
+                        self.assertEqual((tag, region.get("type")), ("button", "button"))
 
     def test_nav_and_layout_in_headless_chromium(self) -> None:
         configured = os.environ.get("CHROMIUM_PATH")
@@ -239,6 +261,49 @@ async function testPage(width, page, heading) {
   frame.remove();
 }
 
+async function testSymbolExplorer(width) {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
+  const loaded = waitForLoad(frame);
+  frame.src = "archive/symbol-explorer-groups.html";
+  document.body.append(frame);
+  frame.getBoundingClientRect();
+  await loaded;
+
+  function hitRegion(left, top, label) {
+    const doc = frame.contentDocument;
+    const image = doc.querySelector("main img");
+    image.scrollIntoView({block: "start"});
+    const grid = image.getBoundingClientRect();
+    const x = grid.left + (left + 52) * grid.width / 640;
+    const y = grid.top + (top + 52) * grid.height / 1067;
+    const region = doc.elementFromPoint(x, y);
+    check(image.naturalWidth === 640 && image.naturalHeight === 1067, "Grid image did not load");
+    check(doc.documentElement.scrollWidth <= width, "Grid overflows viewport");
+    check(region?.getAttribute("aria-label") === label, `Incorrect hit target for ${label}`);
+    return region;
+  }
+
+  const group = hitRegion(0, 0, "Index");
+  const groupLoaded = waitForLoad(frame);
+  group.click();
+  await groupLoaded;
+  check(frame.contentWindow.location.pathname.endsWith("/symbol-explorer-group-1.html"), "Group did not open");
+
+  const symbol = hitRegion(106, 212, "Index Hinge on Fist Low");
+  const doc = frame.contentDocument;
+  const dialog = doc.querySelector("dialog");
+  check(dialog && !dialog.open, "Name popup starts open");
+  symbol.focus();
+  symbol.click();
+  check(dialog.open && dialog.textContent.includes("Index Hinge on Fist Low"), "Symbol name did not open");
+  const close = dialog.querySelector("button");
+  check(doc.activeElement === close, "Popup did not receive focus");
+  close.click();
+  check(!dialog.open && doc.activeElement === symbol, "Closing popup did not restore focus");
+  frame.remove();
+}
+
 async function run() {
   for (const width of [320, 1200]) {
     for (const [page, heading] of [
@@ -251,6 +316,11 @@ async function run() {
       } catch (error) {
         throw new Error(`${page} at ${width}px: ${error.message}`);
       }
+    }
+    try {
+      await testSymbolExplorer(width);
+    } catch (error) {
+      throw new Error(`Symbol explorer at ${width}px: ${error.message}`);
     }
   }
 }
