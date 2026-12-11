@@ -1,7 +1,7 @@
 # 07 GitHub Actions deployment workflow and contributor README
 
 Blocked by: 03, 04, 06
-Status: ready-for-agent
+Status: resolved
 Type: build
 
 ## Goal
@@ -17,3 +17,8 @@ Add the GitHub Actions workflow to test, build, and deploy `m.signwriting.org` t
 - Full test suite (`python3 -m unittest`) and online build pass with exit 0.
 
 ## Comments
+
+- Implemented by `gpt-6.2-sol` with `low` reasoning effort, as recorded in the Codex session header.
+- The workflow tests and builds the online site on pushes to `main` and on manual runs. Deployments run from `main`. The README covers GitHub editing, Pages setup, local preview, and offline builds.
+- Standards review found no issues. Spec review found one issue with Chrome startup on the hosted runner. The browser test helper now passes `--headless`.
+- Verification exited 0 for `python3 -m unittest` (31 tests), the online build (243 pages), strict mypy, actionlint, `git diff --check`, and the offline dry run (434 planned assets). A clean checkout passed the tests and build with seven snapshot-dependent skips. The hosted Pages deployment remains unverified.

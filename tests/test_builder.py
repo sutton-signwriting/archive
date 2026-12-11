@@ -206,7 +206,7 @@ console.log(JSON.stringify(queries.map(query => find(query).map(result => result
         # harness also checks that the page never fetches the search index.
         result = subprocess.run(
             [
-                browser, "--no-sandbox", "--disable-gpu",
+                browser, "--headless", "--no-sandbox", "--disable-gpu",
                 "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                 "--virtual-time-budget=10000", "--dump-dom", *flags, url,
             ],
