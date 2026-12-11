@@ -1,0 +1,211 @@
+"""Test the online build through the command line and its generated pages."""
+
+import os
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from urllib.parse import unquote, urljoin, urlsplit
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = "https://m.signwriting.org/"
+
+
+class PageTags(HTMLParser):
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+        self.feed(path.read_text(encoding="utf-8"))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+
+class OnlineBuildTests(unittest.TestCase):
+    output: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.output = Path(temp.name) / "archive"
+        build = subprocess.run(
+            [sys.executable, "-m", "sw_archive", "build", "--out", str(cls.output)],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True,
+            text=True,
+        )
+        if build.returncode:
+            raise RuntimeError(build.stderr)
+
+    def test_online_build_preserves_all_page_filenames_and_publishing_files(self) -> None:
+        expected = {path.with_suffix(".html").name for path in (ROOT / "content").glob("*.md")}
+        self.assertEqual(len(expected), 243)
+        static = ROOT / "assets/static"
+        self.assertEqual(
+            {path.name for path in self.output.glob("*.html")},
+            expected | {path.name for path in static.glob("*.html")},
+        )
+        sitemap = ElementTree.parse(self.output / "sitemap.xml").getroot()
+        namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+        self.assertEqual(sitemap.tag, namespace + "urlset")
+        urls = [loc.text for loc in sitemap.findall(f"{namespace}url/{namespace}loc")]
+        self.assertCountEqual(urls, [SITE + name for name in expected])
+        self.assertEqual((self.output / "CNAME").read_text(encoding="utf-8").strip(), "m.signwriting.org")
+        for source in static.iterdir():
+            self.assertEqual((self.output / source.name).read_bytes(), source.read_bytes())
+        images = list((ROOT / "assets/symbol-explorer").glob("*.png"))
+        self.assertEqual(len(images), 31)
+        for image in images:
+            relative = image.relative_to(ROOT)
+            self.assertEqual((self.output / relative).read_bytes(), image.read_bytes())
+
+    def test_internal_links_resolve_and_pages_use_semantic_layout(self) -> None:
+        legacy = re.compile(r"bootstrap|jquery|popper", re.IGNORECASE)
+        for source in sorted((ROOT / "content").glob("*.md")):
+            with self.subTest(page=source.stem):
+                page = self.output / source.with_suffix(".html").name
+                parsed = PageTags(page)
+                for landmark in ("header", "nav", "main", "article"):
+                    self.assertEqual(sum(tag == landmark for tag, _ in parsed.tags), 1)
+                self.assertFalse(re.search(r"<\?php", page.read_text(encoding="utf-8"), re.IGNORECASE))
+                stylesheets = [attrs.get("href") for tag, attrs in parsed.tags
+                               if tag == "link" and attrs.get("rel") == "stylesheet"]
+                self.assertEqual(stylesheets, ["assets/site.css"])
+                for _, attrs in parsed.tags:
+                    for attr in ("href", "src"):
+                        if not (destination := attrs.get(attr)):
+                            continue
+                        self.assertIsNone(legacy.search(destination), destination)
+                        url = urlsplit(urljoin(SITE + page.name, destination))
+                        if url.hostname == "m.signwriting.org":
+                            self.assertNotIn(".php", url.path.lower(), destination)
+                            target = unquote(url.path.lstrip("/")) or "index.html"
+                            self.assertTrue((self.output / target).is_file(), destination)
+
+    def test_nav_and_layout_in_headless_chromium(self) -> None:
+        configured = os.environ.get("CHROMIUM_PATH")
+        browser = Path(configured) if configured else (
+            Path.home() / ".cache/ms-playwright/chromium_headless_shell-1187/chrome-linux/headless_shell"
+        )
+        if not configured and not browser.is_file():
+            self.skipTest("Headless Chromium unavailable. Set CHROMIUM_PATH to its executable.")
+
+        # An iframe sets the actual layout viewport, even below Chromium's
+        # minimum top-level window width. Exercise the generated file:// pages.
+        harness = self.output.parent / "browser-test.html"
+        harness.write_text(BROWSER_TEST, encoding="utf-8")
+        result = subprocess.run(
+            [
+                str(browser), "--no-sandbox", "--disable-gpu",
+                "--allow-file-access-from-files", "--no-proxy-server",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+                "--virtual-time-budget=10000", "--dump-dom", harness.as_uri(),
+            ],
+            timeout=30,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<output id="result">PASS</output>', result.stdout.partition("<script>")[0])
+
+
+BROWSER_TEST = """<!doctype html>
+<meta charset="utf-8">
+<title>SignWriting archive browser test</title>
+<output id="result">Waiting for Chromium</output>
+<script>
+const result = document.getElementById("result");
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function waitForLoad(frame) {
+  return new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+}
+
+async function testPage(width, page, heading) {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
+  const loaded = waitForLoad(frame);
+  frame.src = `archive/${page}.html`;
+  document.body.append(frame);
+  frame.getBoundingClientRect();
+  await loaded;
+  const view = frame.contentWindow;
+  const doc = frame.contentDocument;
+  const mobile = width === 320;
+  const menu = doc.querySelector("#site-menu");
+  const toggle = doc.querySelector(".nav-toggle");
+  const library = [...menu.querySelectorAll("button")].find(button => button.textContent === "Library");
+  const links = doc.getElementById(library.getAttribute("aria-controls"));
+  const textbooks = links.querySelector('a[href="library-textbooks.html"]');
+  const visible = element => element.getClientRects().length > 0;
+  const escape = element => element.dispatchEvent(
+    new view.KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true})
+  );
+
+  check(view.innerWidth === width, "Incorrect viewport width");
+  check(doc.querySelector("main h1").textContent.trim() === heading, "Missing page heading");
+  check(doc.documentElement.scrollWidth <= width, "Horizontal overflow");
+  check(visible(menu) !== mobile && visible(toggle) === mobile, "Incorrect initial menu visibility");
+  check(!visible(links), "Dropdown starts open");
+
+  if (page === "index") {
+    check(visible(doc.querySelector("main iframe")), "Missing home video");
+  } else if (page === "library-textbooks") {
+    check(visible(doc.querySelector('main a[href="library-textbooks-basics.html"]')), "Missing textbook link");
+  } else {
+    check(visible(doc.querySelector('main a[href$=".pdf"]')), "Missing PDF link");
+  }
+
+  if (mobile) {
+    toggle.click();
+    check(visible(menu) && toggle.getAttribute("aria-expanded") === "true", "Menu did not open");
+  }
+  library.click();
+  check(visible(textbooks) && library.getAttribute("aria-expanded") === "true", "Dropdown did not open");
+  textbooks.focus();
+  escape(textbooks);
+  check(!visible(links) && doc.activeElement === library, "Escape did not restore dropdown focus");
+  if (mobile) {
+    escape(library);
+    check(!visible(menu) && doc.activeElement === toggle, "Escape did not restore menu focus");
+    toggle.click();
+  }
+
+  library.click();
+  const targetLoaded = waitForLoad(frame);
+  textbooks.click();
+  await targetLoaded;
+  check(frame.contentWindow.location.pathname.endsWith("/library-textbooks.html"), "Link did not navigate");
+  frame.remove();
+}
+
+async function run() {
+  for (const width of [320, 1200]) {
+    for (const [page, heading] of [
+      ["index", "SignWriting"],
+      ["library-textbooks", "Textbooks"],
+      ["library-textbooks-basics", "SignWriting Basics"]
+    ]) {
+      try {
+        await testPage(width, page, heading);
+      } catch (error) {
+        throw new Error(`${page} at ${width}px: ${error.message}`);
+      }
+    }
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  run().then(() => result.textContent = "PASS", error => result.textContent = error.message);
+});
+</script>
+"""
