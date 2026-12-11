@@ -1,5 +1,6 @@
 """Test the online build through the command line and its generated pages."""
 
+import json
 import os
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,6 +14,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
+REFERENCE = ROOT / "work/reference/m_signwriting_org"
 SITE = "https://m.signwriting.org/"
 
 
@@ -38,6 +40,7 @@ class PageTags(HTMLParser):
 
 class OnlineBuildTests(unittest.TestCase):
     output: Path
+    reference_areas: dict[str, list[dict[str, str | None]]]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -47,6 +50,10 @@ class OnlineBuildTests(unittest.TestCase):
         build = run_build(ROOT, cls.output)
         if build.returncode:
             raise RuntimeError(build.stderr)
+        cls.reference_areas = {
+            page.stem: [attrs for tag, attrs in PageTags(page).tags if tag == "area"]
+            for page in sorted(REFERENCE.glob("symbol-explorer-*.html"))
+        }
 
     def test_online_build_preserves_all_page_filenames_and_publishing_files(self) -> None:
         expected = {path.with_suffix(".html").name for path in (ROOT / "content").glob("*.md")}
@@ -99,27 +106,24 @@ class OnlineBuildTests(unittest.TestCase):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), legacy)
 
     def test_symbol_explorer_regions_match_the_reference_snapshot(self) -> None:
-        reference = ROOT / "work/reference/m_signwriting_org"
-        if not reference.is_dir():
+        if not REFERENCE.is_dir():
             self.skipTest("Reference snapshot unavailable")
-        pages = sorted(reference.glob("symbol-explorer-*.html"))
-        self.assertEqual(len(pages), 31)
-        for page in pages:
-            with self.subTest(page=page.name):
-                legacy = [attrs for tag, attrs in PageTags(page).tags if tag == "area"]
+        self.assertEqual(len(self.reference_areas), 31)
+        for slug, legacy in self.reference_areas.items():
+            with self.subTest(page=slug):
                 regions = [
-                    (tag, attrs) for tag, attrs in PageTags(self.output / page.name).tags
+                    (tag, attrs) for tag, attrs in PageTags(self.output / f"{slug}.html").tags
                     if "symbol-region" in (attrs.get("class") or "").split()
                 ]
                 self.assertEqual(len(regions), len(legacy))
                 for (tag, region), area in zip(regions, legacy, strict=True):
                     self.assertEqual(region.get("aria-label"), area.get("alt"))
-                    if page.name == "symbol-explorer-groups.html":
+                    if slug == "symbol-explorer-groups":
                         self.assertEqual((tag, region.get("href")), ("a", area.get("href")))
                     else:
                         self.assertEqual((tag, region.get("type")), ("button", "button"))
 
-    def test_nav_and_layout_in_headless_chromium(self) -> None:
+    def test_nav_and_symbol_explorer_in_headless_chromium(self) -> None:
         configured = os.environ.get("CHROMIUM_PATH")
         cached = (
             Path.home() / ".cache/ms-playwright/chromium_headless_shell-1187/chrome-linux/headless_shell"
@@ -131,7 +135,9 @@ class OnlineBuildTests(unittest.TestCase):
         # An iframe sets the actual layout viewport, even below Chromium's
         # minimum top-level window width. Exercise the generated file:// pages.
         harness = self.output.parent / "browser-test.html"
-        harness.write_text(BROWSER_TEST, encoding="utf-8")
+        region_counts = {slug: len(areas) for slug, areas in self.reference_areas.items()}
+        harness.write_text(BROWSER_TEST.replace("REFERENCE_REGION_COUNTS", json.dumps(region_counts)),
+                           encoding="utf-8")
         result = subprocess.run(
             [
                 browser, "--no-sandbox", "--disable-gpu",
@@ -194,6 +200,7 @@ BROWSER_TEST = """<!doctype html>
 <output id="result">Waiting for Chromium</output>
 <script>
 const result = document.getElementById("result");
+const referenceRegionCounts = REFERENCE_REGION_COUNTS;
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -203,7 +210,7 @@ function waitForLoad(frame) {
   return new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
 }
 
-async function testPage(width, page, heading) {
+async function loadPage(width, page) {
   const frame = document.createElement("iframe");
   frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
   const loaded = waitForLoad(frame);
@@ -211,6 +218,11 @@ async function testPage(width, page, heading) {
   document.body.append(frame);
   frame.getBoundingClientRect();
   await loaded;
+  return frame;
+}
+
+async function testPage(width, page, heading) {
+  const frame = await loadPage(width, page);
   const view = frame.contentWindow;
   const doc = frame.contentDocument;
   const mobile = width === 320;
@@ -262,13 +274,7 @@ async function testPage(width, page, heading) {
 }
 
 async function testSymbolExplorer(width) {
-  const frame = document.createElement("iframe");
-  frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
-  const loaded = waitForLoad(frame);
-  frame.src = "archive/symbol-explorer-groups.html";
-  document.body.append(frame);
-  frame.getBoundingClientRect();
-  await loaded;
+  const frame = await loadPage(width, "symbol-explorer-groups");
 
   function hitRegion(left, top, label) {
     const doc = frame.contentDocument;
@@ -322,6 +328,12 @@ async function run() {
     } catch (error) {
       throw new Error(`Symbol explorer at ${width}px: ${error.message}`);
     }
+  }
+  for (const [page, count] of Object.entries(referenceRegionCounts)) {
+    const frame = await loadPage(320, page);
+    const regions = frame.contentDocument.querySelectorAll(".symbol-grid .symbol-region");
+    check(regions.length === count, `${page} has ${regions.length} regions, expected ${count}`);
+    frame.remove();
   }
 }
 
