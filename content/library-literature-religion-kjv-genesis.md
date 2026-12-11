@@ -1,0 +1,61 @@
+---
+title: "The Book of Genesis"
+description: "The Book of Genesis"
+section: "library"
+slug: "library-literature-religion-kjv-genesis"
+---
+
+# King James Bible
+
+The Book of Genesis.
+
+- [Genesis 1:1-31](https://www.signwriting.org/archive/docs14/sw1307_Genesis01v1-31_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 2:1-25](https://www.signwriting.org/archive/docs14/sw1308_Genesis02v1-25_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 3:1-24](https://www.signwriting.org/archive/docs14/sw1309_Genesis03v1-24_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 4:1-26](https://www.signwriting.org/archive/docs14/sw1310_Genesis04v1-26_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 5:1-32](https://www.signwriting.org/archive/docs14/sw1311_Genesis05v1-32_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 6:1-22](https://www.signwriting.org/archive/docs14/sw1312_Genesis06v1-22_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 7:1-24](https://www.signwriting.org/archive/docs14/sw1313_Genesis07v1-24_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 8:1-22](https://www.signwriting.org/archive/docs14/sw1314_Genesis08v1-22_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 9:1-29](https://www.signwriting.org/archive/docs14/sw1315_Genesis09v1-29_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 10:1-32](https://www.signwriting.org/archive/docs14/sw1316_Genesis10v1-32_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 11:1-32](https://www.signwriting.org/archive/docs14/sw1317_Genesis11v1-32_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 12:1-20](https://www.signwriting.org/archive/docs14/sw1318_Genesis12v1-20_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 13:1-18](https://www.signwriting.org/archive/docs14/sw1319_Genesis13v1-18_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 14:1-24](https://www.signwriting.org/archive/docs14/sw1320_Genesis14v1-24_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 15:1-21](https://www.signwriting.org/archive/docs14/sw1321_Genesis15v1-21_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 16:1-16](https://www.signwriting.org/archive/docs14/sw1322_Genesis16v1-16_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 17:1-27](https://www.signwriting.org/archive/docs14/sw1323_Genesis17v1-27_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 18:1-33](https://www.signwriting.org/archive/docs14/sw1324_Genesis18v1-33_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 19:1-38](https://www.signwriting.org/archive/docs14/sw1325_Genesis19v1-38_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 20:1-18](https://www.signwriting.org/archive/docs14/sw1326_Genesis20v1-18_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 21:1-34](https://www.signwriting.org/archive/docs14/sw1327_Genesis21v1-34_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 22:1-24](https://www.signwriting.org/archive/docs14/sw1328_Genesis22v1-24_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 23:1-20](https://www.signwriting.org/archive/docs14/sw1329_Genesis23v1-20_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 24:1-67](https://www.signwriting.org/archive/docs14/sw1330_Genesis24v1-67_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 25:1-34](https://www.signwriting.org/archive/docs14/sw1331_Genesis25v1-34_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 26:1-35](https://www.signwriting.org/archive/docs14/sw1332_Genesis26v1-35_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 27:1-46](https://www.signwriting.org/archive/docs14/sw1333_Genesis27v1-46_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 28:1-22](https://www.signwriting.org/archive/docs14/sw1334_Genesis28v1-22_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 29:1-35](https://www.signwriting.org/archive/docs14/sw1335_Genesis29v1-35_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 30:1-43](https://www.signwriting.org/archive/docs14/sw1336_Genesis30v1-43_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 31:1-55](https://www.signwriting.org/archive/docs14/sw1337_Genesis31v1-55_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 32:1-32](https://www.signwriting.org/archive/docs14/sw1338_Genesis32v1-32_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 33:1-20](https://www.signwriting.org/archive/docs14/sw1339_Genesis33v1-20_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 34:1-31](https://www.signwriting.org/archive/docs14/sw1340_Genesis34v1-31_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 35:1-29](https://www.signwriting.org/archive/docs14/sw1341_Genesis35v1-29_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 36:1-43](https://www.signwriting.org/archive/docs14/sw1342_Genesis36v1-43_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 37:1-36](https://www.signwriting.org/archive/docs14/sw1343_Genesis37v1-36_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 38:1-30](https://www.signwriting.org/archive/docs14/sw1344_Genesis38v1-30_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 39:1-23](https://www.signwriting.org/archive/docs14/sw1345_Genesis39v1-23_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 40:1-23](https://www.signwriting.org/archive/docs14/sw1346_Genesis40v1-23_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 41:1-57](https://www.signwriting.org/archive/docs14/sw1347_Genesis41v1-57_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 42:1-38](https://www.signwriting.org/archive/docs14/sw1348_Genesis42v1-38_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 43:1-34](https://www.signwriting.org/archive/docs14/sw1349_Genesis43v1-34_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 44:1-34](https://www.signwriting.org/archive/docs14/sw1350_Genesis44v1-34_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 45:1-28](https://www.signwriting.org/archive/docs14/sw1351_Genesis45v1-28_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 46:1-34](https://www.signwriting.org/archive/docs14/sw1352_Genesis46v1-34_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 47:1-31](https://www.signwriting.org/archive/docs14/sw1353_Genesis47v1-31_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 48:1-22](https://www.signwriting.org/archive/docs14/sw1354_Genesis48v1-22_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 49:1-33](https://www.signwriting.org/archive/docs14/sw1355_Genesis49v1-33_SignedEnglishBible_SignWriting.pdf)
+- [Genesis 50:1-26](https://www.signwriting.org/archive/docs14/sw1356_Genesis50v1-26_SignedEnglishBible_SignWriting.pdf)
