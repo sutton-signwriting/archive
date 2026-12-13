@@ -1,6 +1,7 @@
 """Verify that an offline build publishes only usable destinations."""
 
 import json
+import re
 from pathlib import Path
 from shutil import copyfile
 from urllib.parse import unquote, urljoin, urlsplit
@@ -26,7 +27,7 @@ class OfflinePruningTests(OfflineBuildFixture):
         self.build()
 
         self.assertEqual(
-            self.destinations("index.html"), ["#main", "index.html", "files/library/index/book.pdf"],
+            self.destinations("index.html"), ["#main", "index.html", "all-pages.html", "files/library/index/book.pdf"],
         )
         self.assertEqual(self.destinations("index.html", "iframe", "src"), [])
         html = (self.output / "index.html").read_text(encoding="utf-8")
@@ -64,7 +65,11 @@ class OfflinePruningTests(OfflineBuildFixture):
 
         self.build()
 
-        kept = {"index.html", "faq.html", "grid.html"}
+        content = {"index.html", "faq.html", "grid.html"}
+        kept = content | {"all-pages.html"}
+        listing = (self.output / "all-pages.html").read_text(encoding="utf-8").split("<article>")[1]
+        self.assertCountEqual(re.findall(r'href="([^"]+)"', listing), content)
+        self.assertFalse((self.output / "assets/site.js").exists())
         self.assertEqual({path.name for path in self.output.glob("*.html")}, kept)
         self.assertIn("faq.html?ref=home#main", self.destinations("index.html"))
         home = (self.output / "index.html").read_text(encoding="utf-8")
@@ -77,7 +82,7 @@ class OfflinePruningTests(OfflineBuildFixture):
         )
         index = (self.output / "search-index.json").read_text(encoding="utf-8")
         script = (self.output / "search-index.js").read_text(encoding="utf-8")
-        self.assertEqual({entry["url"] for entry in json.loads(index)}, kept)
+        self.assertEqual({entry["url"] for entry in json.loads(index)}, content)
         self.assertEqual(json.loads(script.removeprefix("const archiveSearchIndex = ").strip().rstrip(";")),
                          json.loads(index))
         for name in kept:
@@ -120,7 +125,7 @@ class OfflinePruningTests(OfflineBuildFixture):
 
         self.build()
 
-        self.assertEqual({path.name for path in self.output.glob("*.html")}, {"index.html", "hub.html", "faq.html"})
+        self.assertEqual({path.name for path in self.output.glob("*.html")}, {"index.html", "hub.html", "faq.html", "all-pages.html"})
         self.assertIn("faq.html", self.destinations("hub.html"))
 
     def test_cleans_up_removed_source_pages_and_missing_fragments(self) -> None:
@@ -136,5 +141,5 @@ class OfflinePruningTests(OfflineBuildFixture):
 
         self.assertFalse((self.output / "old.html").exists())
         self.assertTrue((self.output / "unmanaged.html").is_file())
-        self.assertEqual(self.destinations("index.html"), ["#main", "index.html", "faq.html", "faq.html#main"])
-        self.assertEqual(self.destinations("faq.html"), ["#main", "index.html", "faq.html"])
+        self.assertEqual(self.destinations("index.html"), ["#main", "index.html", "all-pages.html", "faq.html", "faq.html#main"])
+        self.assertEqual(self.destinations("faq.html"), ["#main", "index.html", "all-pages.html", "faq.html"])

@@ -46,7 +46,7 @@ class OfflineBuildFixture(unittest.TestCase):
         self.content.mkdir()
         assets = self.root / "assets"
         (assets / "static").mkdir(parents=True)
-        for name in ("site.css", "site.js", "symbol-explorer.js", "search.js"):
+        for name in ("site.css", "symbol-explorer.js", "search.js"):
             copyfile(ROOT / "assets" / name, assets / name)
         (self.content / "nav.yaml").write_text(
             'brand:\n  label: Archive\n  href: index.html\nsections: []\n', encoding="utf-8",

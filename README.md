@@ -9,6 +9,14 @@ This repository contains the pages and static site builder for [m.signwriting.or
 3. Link to a new page from a related Markdown page using a relative target such as `new-page.html`. If it belongs in the shared navigation, edit [content/nav.yaml](content/nav.yaml) and add a `label` and `href` under the appropriate section's `links`, following the existing indentation.
 4. Select **Commit changes…**. Choose a new branch and open a pull request against `main` so a maintainer can review the changes together. GitHub may prompt you to fork the repository if you lack write access.
 
+## Navigate and find pages
+
+Open a section in the header to see its links. The menus use native HTML `<details>` and `<summary>` and work without JavaScript on desktop and mobile, over HTTP or directly from `file://`.
+
+Choose **All pages** in the header and use Ctrl+F (Command+F on Mac) to find a title or description. The builder generates `all-pages.html` from the content pages, grouped by section and sorted by title. Offline copies list only pages that survive pruning. The slug `all-pages` is reserved for this index.
+
+With JavaScript enabled, the header also offers search across titles, descriptions, headings, and link labels. It loads the local `search-index.js` and `assets/search.js` files, so search works offline. The search box stays hidden without JavaScript.
+
 ## Publishing
 
 Each push to `main`, including a merged pull request, runs the tests, builds the online site, and deploys it automatically to `m.signwriting.org` after the tests and build pass. In the repository's **Actions** tab, open **Deploy archive to GitHub Pages** to check progress or run it manually from `main`.

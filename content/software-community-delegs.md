@@ -13,7 +13,7 @@ Delegs is a web application which works in your web browser. It can be used free
 
 For more information visit the Delegs website.
 
-- [Delegs website](https://delegs.de/international/)
+- [Delegs website](https://www.delegs.de/delegs-editor)
 
 ## Symposium
 

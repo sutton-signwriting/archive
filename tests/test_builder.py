@@ -1,6 +1,7 @@
 """Test the online build through the command line and its generated pages."""
 
 from functools import partial
+from html import unescape
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -61,6 +62,7 @@ class OnlineBuildTests(unittest.TestCase):
     def test_online_build_preserves_all_page_filenames_and_publishing_files(self) -> None:
         expected = {path.with_suffix(".html").name for path in (ROOT / "content").glob("*.md")}
         self.assertEqual(len(expected), 243)
+        expected.add("all-pages.html")
         static = ROOT / "assets/static"
         self.assertEqual(
             {path.name for path in self.output.glob("*.html")},
@@ -81,10 +83,13 @@ class OnlineBuildTests(unittest.TestCase):
             self.assertEqual((self.output / relative).read_bytes(), image.read_bytes())
 
     def test_internal_links_resolve_and_pages_use_semantic_layout(self) -> None:
-        for source in sorted((ROOT / "content").glob("*.md")):
-            with self.subTest(page=source.stem):
-                page = self.output / source.with_suffix(".html").name
+        self.assertFalse((self.output / "assets/site.js").exists())
+        pages = [self.output / source.with_suffix(".html").name for source in (ROOT / "content").glob("*.md")]
+        for page in [*pages, self.output / "all-pages.html"]:
+            with self.subTest(page=page.name):
                 parsed = PageTags(page)
+                self.assertIn(("a", {"href": "all-pages.html"}), parsed.tags)
+                self.assertFalse(any(attrs.get("src") == "assets/site.js" for _, attrs in parsed.tags))
                 for landmark in ("header", "nav", "main", "article"):
                     self.assertEqual(sum(tag == landmark for tag, _ in parsed.tags), 1)
                 stylesheets = [attrs.get("href") for tag, attrs in parsed.tags
@@ -99,6 +104,32 @@ class OnlineBuildTests(unittest.TestCase):
                             self.assertNotIn(".php", url.path.lower(), destination)
                             target = unquote(url.path.lstrip("/")) or "index.html"
                             self.assertTrue((self.output / target).is_file(), destination)
+
+    def test_all_pages_groups_content_by_section(self) -> None:
+        entries = json.loads((self.output / "search-index.json").read_text(encoding="utf-8"))
+        html = (self.output / "all-pages.html").read_text(encoding="utf-8")
+        article = html.split("<article>")[1].split("</article>")[0]
+        groups = re.findall(r"<h2>(.*?)</h2>\s*<ul[^>]*>(.*?)</ul>", article, re.DOTALL)
+        sections = {entry["section"] for entry in entries}
+        self.assertCountEqual([heading for heading, _ in groups], [s.replace("-", " ").title() for s in sections])
+        for heading, group in groups:
+            expected = [
+                (entry["url"], entry["title"], entry["description"]) for entry in entries
+                if entry["section"].replace("-", " ").title() == heading
+            ]
+            items = re.findall(r'<li><a href="(.*?)">(.*?)</a> — (.*?)</li>', group)
+            self.assertCountEqual([(url, unescape(title), unescape(desc)) for url, title, desc in items], expected)
+
+    def test_delegs_and_document_archive_links(self) -> None:
+        for slug in ("community-projects", "software-community-delegs"):
+            html = (self.output / f"{slug}.html").read_text(encoding="utf-8")
+            self.assertIn('href="https://www.delegs.de/delegs-editor"', html)
+            self.assertNotIn("https://delegs.de/", html)
+        archive = (self.output / "library-archive.html").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'href="(https://www.signwriting.org/archive/[^"]*)"', archive),
+                         ["https://www.signwriting.org/archive/index.html"])
+        self.assertIn("swXXXX", archive)
+        self.assertIn("swsXXXX", archive)
 
     def test_search_index_covers_all_content_pages_and_fields(self) -> None:
         entries = json.loads((self.output / "search-index.json").read_text(encoding="utf-8"))
@@ -176,7 +207,7 @@ console.log(JSON.stringify(queries.map(query => find(query).map(result => result
         )
         self.check_in_chromium(harness.as_uri(), "--allow-file-access-from-files")
 
-    def test_navbar_search_over_file_and_http_in_headless_chromium(self) -> None:
+    def test_scriptless_nav_and_enhanced_search_over_file_and_http_in_headless_chromium(self) -> None:
         harness = self.output.parent / "search-test.html"
         harness.write_text(BROWSER_HARNESS + SEARCH_BROWSER_TEST, encoding="utf-8")
         with self.subTest(protocol="file"):
@@ -298,9 +329,11 @@ function waitForLoad(frame) {
   });
 }
 
-async function loadPage(width, page) {
+async function loadPage(width, page, scripts = true) {
   // An iframe sets the layout viewport below Chromium's minimum window width.
   const frame = document.createElement("iframe");
+  // Keep the harness able to inspect the page while blocking scripts inside it.
+  if (!scripts) frame.setAttribute("sandbox", "allow-same-origin");
   frame.style.cssText = `width:${width}px;height:900px;border:0;display:block`;
   const loaded = waitForLoad(frame);
   frame.src = `archive/${page}.html`;
@@ -308,6 +341,24 @@ async function loadPage(width, page) {
   frame.getBoundingClientRect();
   await loaded;
   return frame;
+}
+
+async function navigateToTextbooks(frame, width) {
+  const doc = frame.contentDocument;
+  const library = [...doc.querySelectorAll("nav details > summary")].find(s => s.textContent === "Library");
+  const textbooks = library.parentElement.querySelector('a[href="library-textbooks.html"]');
+  const visible = element => element.checkVisibility();
+  check(visible(library) && !visible(textbooks), "Unexpected initial Library state");
+  library.click();
+  check(visible(textbooks) && doc.documentElement.scrollWidth <= width, "Library did not fit");
+  library.click();
+  check(!visible(textbooks), "Library did not close");
+  library.click();
+  const targetLoaded = waitForLoad(frame);
+  textbooks.click();
+  await targetLoaded;
+  check(frame.contentWindow.location.pathname.endsWith("/library-textbooks.html"), "Link did not navigate");
+  frame.remove();
 }
 
 function report(run) {
@@ -324,22 +375,10 @@ async function testPage(width, page, heading) {
   const frame = await loadPage(width, page);
   const view = frame.contentWindow;
   const doc = frame.contentDocument;
-  const mobile = width === 320;
-  const menu = doc.querySelector("#site-menu");
-  const toggle = doc.querySelector(".nav-toggle");
-  const library = [...menu.querySelectorAll("button")].find(button => button.textContent === "Library");
-  const links = doc.getElementById(library.getAttribute("aria-controls"));
-  const textbooks = links.querySelector('a[href="library-textbooks.html"]');
   const visible = element => element.getClientRects().length > 0;
-  const escape = element => element.dispatchEvent(
-    new view.KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true})
-  );
-
   check(view.innerWidth === width, "Incorrect viewport width");
   check(doc.querySelector("main h1").textContent.trim() === heading, "Missing page heading");
   check(doc.documentElement.scrollWidth <= width, "Horizontal overflow");
-  check(visible(menu) !== mobile && visible(toggle) === mobile, "Incorrect initial menu visibility");
-  check(!visible(links), "Dropdown starts open");
 
   if (page === "index") {
     check(visible(doc.querySelector("main iframe")), "Missing home video");
@@ -349,27 +388,7 @@ async function testPage(width, page, heading) {
     check(visible(doc.querySelector('main a[href$=".pdf"]')), "Missing PDF link");
   }
 
-  if (mobile) {
-    toggle.click();
-    check(visible(menu) && toggle.getAttribute("aria-expanded") === "true", "Menu did not open");
-  }
-  library.click();
-  check(visible(textbooks) && library.getAttribute("aria-expanded") === "true", "Dropdown did not open");
-  textbooks.focus();
-  escape(textbooks);
-  check(!visible(links) && doc.activeElement === library, "Escape did not restore dropdown focus");
-  if (mobile) {
-    escape(library);
-    check(!visible(menu) && doc.activeElement === toggle, "Escape did not restore menu focus");
-    toggle.click();
-  }
-
-  library.click();
-  const targetLoaded = waitForLoad(frame);
-  textbooks.click();
-  await targetLoaded;
-  check(frame.contentWindow.location.pathname.endsWith("/library-textbooks.html"), "Link did not navigate");
-  frame.remove();
+  await navigateToTextbooks(frame, width);
 }
 
 async function testSymbolExplorer(width) {
@@ -443,6 +462,13 @@ report(run);
 SEARCH_BROWSER_TEST = """
 report(async () => {
   for (const width of [320, 1200]) {
+    const plain = await loadPage(width, "all-pages", false);
+    const page = plain.contentDocument;
+    check(page.querySelector(".site-search").hidden, "Search visible without scripts");
+    check(page.querySelector('nav a[href="all-pages.html"]').getClientRects().length, "No All pages link");
+    check(plain.contentWindow.innerWidth === width, "Incorrect viewport width");
+    await navigateToTextbooks(plain, width);
+
     const frame = await loadPage(width, "library-textbooks");
     const doc = frame.contentDocument;
     const view = frame.contentWindow;

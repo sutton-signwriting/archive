@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from . import check_reference_output
 from .offline import AssetPlan, OfflineOptions
 from .parser import Page, YAMLValue, read_nav, read_page
-from .search import index_page, search_files
+from .search import SearchEntry, index_page, search_files
 from .urls import normalize_href
 
 
@@ -137,25 +137,23 @@ def _labeled_link(value: YAMLValue, destination: LinkDestination) -> str:
 
 def _navigation(nav: dict[str, YAMLValue], destination: LinkDestination, *, prune: bool = False) -> str:
     sections = []
-    for index, item in enumerate(_items(nav["sections"])):
+    for item in _items(nav["sections"]):
         section = _record(item)
         label = escape(str(section["label"]))
         rendered = (_labeled_link(link, destination) for link in _items(section["links"]))
         links = "\n".join(f"<li>{link}</li>" for link in rendered if link)
         if prune and not links:
             continue
-        menu_id = f"nav-section-{index}"
         sections.append(
-            f'<li class="nav-section"><button type="button" aria-expanded="false" '
-            f'aria-controls="{menu_id}" hidden>{label}</button>\n'
-            f'<ul id="{menu_id}" class="nav-links">\n{links}\n</ul></li>'
+            f'<li><details name="sections"><summary>{label}</summary>\n'
+            f'<ul class="nav-links">\n{links}\n</ul></details></li>'
         )
     menus = "\n".join(sections)
     return f"""<header class="site-header">
 <nav class="site-nav" aria-label="Main navigation">
   {_labeled_link(nav["brand"], destination)}
-  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-menu" hidden>Menu</button>
-  <ul class="nav-sections" id="site-menu">
+  <a href="all-pages.html">All pages</a>
+  <ul class="nav-sections">
     {menus}
   </ul>
   <div class="site-search" role="search" hidden>
@@ -232,17 +230,31 @@ def _page_content(
     return content
 
 
-def _render(page: Page, navigation: str, content: str) -> str:
+def _all_pages(entries: list[SearchEntry]) -> str:
+    sections: dict[str, list[str]] = {}
+    for entry in sorted(entries, key=lambda entry: entry["title"].casefold()):
+        section = entry["section"]
+        sections.setdefault(section, []).append(
+            f'<li><a href="{escape(entry["url"])}">{escape(entry["title"])}</a> '
+            f'— {escape(entry["description"])}</li>'
+        )
+    parts = ["<h1>All pages</h1>", "<p>Use Find in page (Ctrl+F or ⌘F) to search titles and descriptions.</p>"]
+    for section, items in sorted(sections.items()):
+        heading = section.replace("-", " ").title()
+        parts.extend([f"<h2>{escape(heading)}</h2>", '<ul class="page-list">', *items, "</ul>"])
+    return "\n".join(parts)
+
+
+def _render(title: str, description: str, navigation: str, content: str) -> str:
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="{escape(page.description)}">
-  <title>{escape(page.title)}</title>
+  <meta name="description" content="{escape(description)}">
+  <title>{escape(title)}</title>
   <link rel="icon" href="favicon.ico">
   <link rel="stylesheet" href="assets/site.css">
-  <script src="assets/site.js" defer></script>
   <script src="search-index.js" defer></script>
   <script src="assets/search.js" defer></script>
 </head>
@@ -267,7 +279,7 @@ def _record_links(collect: Callable[[str], None], url: str) -> str:
 def _asset_copies(root: Path) -> dict[str, Path]:
     assets = root / "assets"
     copies = {source.name: source for source in (assets / "static").iterdir() if source.is_file()}
-    shared_assets = ("site.css", "site.js", "symbol-explorer.js", "search.js")
+    shared_assets = ("site.css", "symbol-explorer.js", "search.js")
     for source in [*(assets / name for name in shared_assets), *assets.glob("symbol-explorer/*.png")]:
         copies[source.relative_to(root).as_posix()] = source
     return copies
@@ -281,7 +293,7 @@ def _local_destination(url: str, pages: set[str], assets: dict[str, Path]) -> st
         return urlunsplit(href)
     path = urlsplit(urljoin("file:///", href.path)).path.lstrip("/") or "index.html"
     name = unquote(path)
-    if name not in pages and name not in assets:
+    if name != "all-pages.html" and name not in pages and name not in assets:
         return None
     return urlunsplit(("", "", path, href.query, href.fragment))
 
@@ -326,6 +338,8 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
         raise ValueError(f"No Markdown pages found in {content}")
     copies = _asset_copies(root)
     page_names = {f"{page.slug}.html" for page in pages}
+    if "all-pages.html" in page_names:
+        raise ValueError("The all-pages slug is reserved for the generated index")
     surviving = page_names.copy()
     plan: AssetPlan | None = None
     try:
@@ -373,20 +387,27 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
             surviving = set(articles)
 
         navigation = _navigation(nav, destination, prune=offline is not None)
-        documents = {name: _render(page, navigation, article) for name, (page, article) in articles.items()}
+        documents = {
+            name: _render(page.title, page.description, navigation, article)
+            for name, (page, article) in articles.items()
+        }
         entries = [index_page(page, name, article) for name, (page, article) in articles.items()]
     except KeyError as error:
         raise ValueError(f"Missing YAML field: {error}") from error
 
+    documents["all-pages.html"] = _render(
+        "All pages", "Browse the SignWriting archive by section.", navigation, _all_pages(entries)
+    )
     indexes = search_files(entries)
     previously_built = set()
     if offline is not None:
         documents = _fix_page_fragments(documents)
         previously_built = _previous_pages(output / "sitemap.xml")
+    published_pages = tuple(documents)
     report = None if plan is None else plan.counts | {"pruned_pages": len(page_names - surviving)}
     if report is not None:
         documents["offline-report.json"] = json.dumps(report, indent=2) + "\n"
-    stale_pages = [output / name for name in sorted((page_names | previously_built) - surviving - copies.keys())]
+    stale_pages = [output / name for name in sorted((page_names | previously_built) - documents.keys() - copies.keys())]
     targets = [output / name for name in (*copies, *documents, *indexes, "sitemap.xml", "CNAME")]
     for target in (output, *targets, *stale_pages):
         check_reference_output(root, target)
@@ -398,7 +419,7 @@ def build_site(root: Path, output: Path, *, offline: OfflineOptions | None = Non
         (output / name).write_text(document, encoding="utf-8")
 
     sitemap = ElementTree.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
-    for name in articles:
+    for name in published_pages:
         ElementTree.SubElement(ElementTree.SubElement(sitemap, "url"), "loc").text = f"https://{DOMAIN}/{name}"
     ElementTree.ElementTree(sitemap).write(output / "sitemap.xml", encoding="utf-8", xml_declaration=True)
     (output / "CNAME").write_text(f"{DOMAIN}\n", encoding="utf-8")
