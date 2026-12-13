@@ -1,7 +1,7 @@
 """Generate the search index from built page content."""
 
-from html.parser import HTMLParser
 import json
+from html.parser import HTMLParser
 from typing import TypedDict
 
 from .parser import Page

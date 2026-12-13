@@ -1,17 +1,17 @@
 """Exercise offline builds through the command line with local fixtures."""
 
+import os
+import subprocess
+import sys
+import unittest
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
 from shutil import copyfile
 from socket import socket
 from socketserver import BaseServer
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-import unittest
 from urllib.parse import unquote, urljoin, urlsplit
 
 from tests.test_builder import ROOT, PageTags
@@ -77,7 +77,7 @@ class OfflineBuildFixture(unittest.TestCase):
             env.update(http_proxy=proxy, no_proxy="127.0.0.1")
         return subprocess.run(
             [sys.executable, "-m", "sw_archive", "build", "--offline", *options],
-            cwd=self.root, env=env, capture_output=True, text=True, timeout=15,
+            cwd=self.root, env=env, check=False, capture_output=True, text=True, timeout=15,
         )
 
     def build(self, *options: str, proxy: str | None = None) -> subprocess.CompletedProcess[str]:

@@ -1,14 +1,14 @@
 """Plan external asset downloads and publish cached files for offline builds."""
 
+import re
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from errno import EEXIST, ENOTEMPTY
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
-import re
 from shutil import copyfile, which
-import subprocess
 from tempfile import TemporaryDirectory
 from typing import Literal
 from urllib.parse import SplitResult, parse_qs, unquote, urldefrag, urlsplit
@@ -16,7 +16,6 @@ from urllib.request import urlopen
 
 from . import check_reference_output
 from .urls import normalize_href
-
 
 type DownloadStatus = Literal["downloaded", "cached", "failed", "skipped_external"]
 
@@ -144,7 +143,7 @@ class AssetPlan:
         self.paths: set[str] = set()
         self.published: dict[str, str] = {}
         self.skipped_external: set[str] = set()
-        self.counts = dict(downloaded=0, cached=0, failed=0, skipped_external=0)
+        self.counts = {"downloaded": 0, "cached": 0, "failed": 0, "skipped_external": 0}
 
     def _source(self, destination: str) -> tuple[str, SplitResult, str | None]:
         url, _ = urldefrag(normalize_href(destination))

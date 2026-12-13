@@ -1,12 +1,11 @@
 """Read the archive's Markdown pages and its small YAML subset."""
 
+import json
+import re
 from collections import deque
 from dataclasses import dataclass
-import json
 from pathlib import Path
-import re
 from typing import cast
-
 
 type YAMLValue = str | int | list[YAMLValue] | dict[str, YAMLValue]
 type Mapping = dict[str, YAMLValue]
@@ -90,8 +89,8 @@ def read_page(path: Path) -> Page:
             raise ValueError(f"Slug must match filename {path.stem!r}")
         title, description = fields["title"], fields["description"]
         if not isinstance(title, str) or not isinstance(description, str):
-            raise ValueError("Expected a title and description")
-    except (KeyError, ValueError) as error:
+            raise TypeError("Expected a title and description")
+    except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{path}: {error}") from error
     return Page(path.stem, title, description, fields, "\n".join(lines[end + 1:]))
 

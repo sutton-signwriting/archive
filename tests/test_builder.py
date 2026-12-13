@@ -1,19 +1,19 @@
 """Test the online build through the command line and its generated pages."""
 
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
 from functools import partial
 from html import unescape
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import json
-import os
 from pathlib import Path
-import re
 from shutil import which
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-import unittest
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -27,7 +27,7 @@ def run_build(root: Path, output: Path) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-m", "sw_archive", "build", "--out", str(output)],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-        capture_output=True,
+        check=False, capture_output=True,
         text=True,
     )
 
@@ -163,7 +163,7 @@ console.log(JSON.stringify(queries.map(query => find(query).map(result => result
 """
         result = subprocess.run(
             [node, "-e", script, "signwriting basics", "FAQ", "Index on Circle", "zz-no-such-page"],
-            cwd=self.output, capture_output=True, text=True, timeout=10,
+            cwd=self.output, check=False, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         basics, faq, symbol, missing = json.loads(result.stdout)
@@ -242,7 +242,7 @@ console.log(JSON.stringify(queries.map(query => find(query).map(result => result
                 "--virtual-time-budget=10000", "--dump-dom", *flags, url,
             ],
             timeout=30,
-            capture_output=True,
+            check=False, capture_output=True,
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

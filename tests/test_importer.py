@@ -1,14 +1,13 @@
-from collections import defaultdict
-from html.parser import HTMLParser
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from collections import defaultdict
+from html.parser import HTMLParser
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "work/reference/m_signwriting_org"
@@ -172,7 +171,7 @@ class ReferenceImportTests(unittest.TestCase):
                 reference = ReferenceTags(REFERENCE / f"{page.stem}.html")
                 frontmatter, body = page_parts(page)
                 links = re.findall(r"\]\(([^()\s]+)\)", body)
-                links.extend(json.loads(value) for value in re.findall(r"^ +href: (.+)$", frontmatter, re.M))
+                links.extend(json.loads(value) for value in re.findall(r"^ +href: (.+)$", frontmatter, re.MULTILINE))
                 expected = [
                     reference_url(attrs["href"])
                     for attrs in reference.tags["a"] + reference.tags["area"]
@@ -188,10 +187,10 @@ class ReferenceImportTests(unittest.TestCase):
             scalar_fields(brand.splitlines(), indent="  "),
             {"label": "SignWriting", "href": "index.html"},
         )
-        labels = [json.loads(label) for label in re.findall(r"^  - label: (.+)$", sections, re.M)]
+        labels = [json.loads(label) for label in re.findall(r"^  - label: (.+)$", sections, re.MULTILINE)]
         self.assertEqual(labels, ["Software", "Library", "Learning", "Community", "News", "About"])
         menu_links = [
-            json.loads(href) for href in re.findall(r"^        href: (.+)$", sections, re.M)
+            json.loads(href) for href in re.findall(r"^        href: (.+)$", sections, re.MULTILINE)
         ]
         expected = [
             attrs["href"] for attrs in ReferenceTags(REFERENCE / "navbar.html").tags["a"]
@@ -219,7 +218,7 @@ class ReferenceImportTests(unittest.TestCase):
                     expected_image["alt"] = image["alt"]
                 self.assertEqual(scalar_fields(image_fields.splitlines(), indent="  "), expected_image)
                 self.assertEqual(path.read_bytes(), (REFERENCE / image["src"]).read_bytes())
-                items = re.split(r"^    - ", regions, flags=re.M)
+                items = re.split(r"^    - ", regions, flags=re.MULTILINE)
                 self.assertEqual(items.pop(0), "")
                 expected_regions = []
                 for attrs in reference.tags["area"]:

@@ -1,18 +1,17 @@
 """One-time conversion of the legacy SignWriting website snapshot."""
 
+import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from itertools import groupby
-import json
 from pathlib import Path
-import re
 from shutil import copyfile
 from typing import NamedTuple
 from urllib.parse import quote
 
 from .urls import normalize_href
-
 
 VOID_TAGS = {"area", "br", "hr", "img", "input", "link", "meta"}
 BLOCK_TAGS = {"div", "h1", "h2", "hr", "ol", "p", "ul"}

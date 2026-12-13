@@ -1,14 +1,14 @@
 """Render the SignWriting archive and its publishing files."""
 
+import json
+import re
+import sys
 from collections.abc import Callable
 from functools import partial
 from html import escape, unescape
 from itertools import groupby
-import json
 from pathlib import Path
-import re
 from shutil import copyfile
-import sys
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
@@ -17,7 +17,6 @@ from .offline import AssetPlan, OfflineOptions
 from .parser import Page, YAMLValue, read_nav, read_page
 from .search import SearchEntry, index_page, search_files
 from .urls import normalize_href
-
 
 type LinkDestination = Callable[[str], str | None]
 type LocalAsset = Callable[[str], str | None]
@@ -119,15 +118,15 @@ def _body(markdown: str, destination: LinkDestination, *, prune: bool) -> tuple[
 
 
 def _record(value: YAMLValue) -> dict[str, YAMLValue]:
-    if not isinstance(value, dict):
-        raise ValueError("Expected a YAML mapping")
-    return value
+    if isinstance(value, dict):
+        return value
+    raise ValueError("Expected a YAML mapping")
 
 
 def _items(value: YAMLValue) -> list[YAMLValue]:
-    if not isinstance(value, list):
-        raise ValueError("Expected a YAML list")
-    return value
+    if isinstance(value, list):
+        return value
+    raise ValueError("Expected a YAML list")
 
 
 def _labeled_link(value: YAMLValue, destination: LinkDestination) -> str:
